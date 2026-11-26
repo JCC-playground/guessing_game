@@ -230,6 +230,8 @@ input::placeholder { color: #a79ab5; }
   .timer-core strong { font-size: 3rem; }
 }
 @media (max-width: 690px) {
+  .nav-action.admin-entry { width: 40px; padding: 0; }
+  .nav-action.admin-entry span { display: none; }
   .participation-grid { grid-template-columns: repeat(20, minmax(0, 1fr)); gap: 3px; }
   .participation-tile.submitted:not(.incorrect)::before { border-width: 0 1px 1px 0; }
   .layout, .topbar-inner { width: calc(100% - 32px); }

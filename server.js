@@ -1,17 +1,21 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { GameError, openGame } from './game.js';
-import { imageContentType, imagePrefix } from './question-images.js';
+import { imageContentType, imageExtension, imagePrefix, uploadPrefix } from './question-images.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/play', ['index.html', 'text/html; charset=utf-8']],
+  ['/admin', ['admin.html', 'text/html; charset=utf-8']],
+  ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
+  ['/admin.css', ['admin.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
 ]);
@@ -38,16 +42,25 @@ function json(response, status, data) {
   reply(response, status, 'application/json; charset=utf-8', JSON.stringify(data));
 }
 
-async function jsonBody(request) {
+async function readBody(request, maxBytes, message) {
+  if (Number(request.headers['content-length']) > maxBytes) throw new GameError(413, message);
   let bytes = 0;
   const chunks = [];
-  for await (const chunk of request) {
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     bytes += chunk.length;
-    if (bytes > 8192) throw new GameError(413, '送出的資料太長。');
+    if (bytes > maxBytes) {
+      request.resume();
+      throw new GameError(413, message);
+    }
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks, bytes);
+}
+
+async function jsonBody(request, maxBytes = 8192) {
+  const data = await readBody(request, maxBytes, '送出的資料太長。');
   try {
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const body = JSON.parse(data.toString('utf8'));
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error();
     return body;
   } catch {
@@ -55,15 +68,24 @@ async function jsonBody(request) {
   }
 }
 
-async function serveImage(path, method, response) {
+async function serveImage(path, method, response, uploadDirectory) {
   const notFound = () => json(response, 404, { error: '找不到圖片。' });
   let decoded;
   try { decoded = decodeURIComponent(path); } catch { return notFound(); }
   const type = imageContentType(decoded);
   if (!type) return notFound();
   try {
-    const file = await realpath(resolve(publicRoot, '.' + decoded));
-    if (!file.startsWith(imageRoot) || !(await stat(file)).isFile()) return notFound();
+    let file;
+    let directory = imageRoot;
+    if (decoded.startsWith(uploadPrefix)) {
+      const name = decoded.slice(uploadPrefix.length);
+      if (!/^[0-9a-f-]{36}\.[a-z]+$/.test(name)) return notFound();
+      directory = await realpath(uploadDirectory) + sep;
+      file = await realpath(resolve(directory, name));
+    } else {
+      file = await realpath(resolve(publicRoot, '.' + decoded));
+    }
+    if (!file.startsWith(directory) || !(await stat(file)).isFile()) return notFound();
     const data = method === 'GET' ? await readFile(file) : undefined;
     return reply(response, 200, type, data, 'public, max-age=300');
   } catch (error) {
@@ -81,6 +103,7 @@ export function createApp({
 } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const game = openGame(databasePath, now, questionBank);
+  const uploadDirectory = resolve(databasePath === ':memory:' ? resolve(root, '.data') : dirname(databasePath), 'question-images');
   const files = new Map(Array.from(staticFiles, ([route, [file, type]]) =>
     [route, [type, readFileSync(resolve(root, 'public', file))]]));
   const configuredOrigin = joinOrigin ? new URL(joinOrigin).origin : '';
@@ -100,7 +123,7 @@ export function createApp({
     try {
       const path = new URL(request.url, 'http://localhost').pathname;
       const credential = request.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
-      const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers))?$/);
+      const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers|settings|images))?$/);
 
       if (demo && path === '/api/demo' && (method === 'GET' || method === 'POST')) {
         if (method === 'POST') {
@@ -115,13 +138,31 @@ export function createApp({
       }
 
       if (method === 'POST' && path === '/api/rooms') {
-        await jsonBody(request);
-        const room = game.create();
+        const body = await jsonBody(request);
+        const room = game.create(body, credential);
         return json(response, 201, { ...room, joinUrl: joinLink(request, room.code) });
       }
 
       if (match) {
         const [, code, action] = match;
+        if (action === 'settings' && method === 'GET') {
+          return json(response, 200, game.getSettings(game.room(code), credential));
+        }
+        if (action === 'settings' && method === 'PUT') {
+          game.requireHost(game.room(code), credential);
+          const body = await jsonBody(request, 256 * 1024);
+          return json(response, 200, game.saveSettings(game.room(code), credential, body));
+        }
+        if (action === 'images' && method === 'POST') {
+          game.requireHost(game.room(code), credential);
+          const bytes = await readBody(request, 2 * 1024 * 1024, '圖片須在 2 MB 以內。');
+          const ext = imageExtension(bytes);
+          if (!ext) throw new GameError(415, '請上傳 JPG、PNG、WebP、GIF 或 AVIF 圖片。');
+          const filename = randomUUID() + '.' + ext;
+          await mkdir(uploadDirectory, { recursive: true });
+          await writeFile(resolve(uploadDirectory, filename), bytes, { flag: 'wx' });
+          return json(response, 201, { image: uploadPrefix + filename });
+        }
         if (method === 'POST' && ['players', 'start', 'answers'].includes(action)) {
           const body = await jsonBody(request);
           const receivedAt = now();
@@ -151,7 +192,7 @@ export function createApp({
         return reply(response, 200, type, method === 'HEAD' ? undefined : body);
       }
       if ((method === 'GET' || method === 'HEAD') && path.startsWith(imagePrefix)) {
-        return await serveImage(path, method, response);
+        return await serveImage(path, method, response, uploadDirectory);
       }
 
       return json(response, 404, { error: '找不到這個頁面。' });

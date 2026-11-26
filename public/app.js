@@ -9,6 +9,7 @@ const shapes = {
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/>',
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2m-4-13h4m4 4 2-2"/>',
   layers: '<rect x="4" y="3" width="15" height="18" rx="2"/><path d="M8 8h7m-7 4h7m-7 4h4"/>',
+  settings: '<path d="M4 7h16M4 17h16"/><circle cx="8" cy="7" r="2.5" fill="#181521"/><circle cx="15" cy="17" r="2.5" fill="#181521"/>',
   play: '<path d="m8 4 12 8-12 8V4Z" fill="currentColor" stroke-width="0"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   cross: '<path d="m6 6 12 12M18 6 6 18"/>',
@@ -117,7 +118,8 @@ function displayError(error, id = 'form-error') {
 function header() {
   if (playerMode) return;
   const otherAction = demoMode ? '<span class="demo-badge">模擬測試</span>'
-    : `<a class="nav-action" href="${playerUrl()}" target="_blank" rel="noopener">${icon('phone')}玩家入口</a>`;
+    : `<a class="nav-action admin-entry" href="/admin" aria-label="遊戲後台" title="遊戲後台">${icon('settings')}<span>遊戲後台</span></a>
+      <a class="nav-action" href="${playerUrl()}" target="_blank" rel="noopener">${icon('phone')}玩家入口</a>`;
   el('top-actions').innerHTML = `${otherAction}
     ${document.fullscreenEnabled ? `<button type="button" id="fullscreen" class="nav-action icon-only" aria-label="全螢幕" title="全螢幕">${icon('full')}</button>` : ''}`;
   el('fullscreen')?.addEventListener('click', async () => {
@@ -210,8 +212,8 @@ function renderHostLobby() {
       <div class="hero-content">
         <h2>比速度，<br><span>也比準度。</span></h2>
         <div class="hero-meta">
-          <span class="meta-chip">${icon('layers')}${game.total} 道題目</span>
-          <span class="meta-chip">${icon('timer')}每題 ${game.seconds} 秒</span>
+          <span class="meta-chip">${icon('layers')}<span id="lobby-total"></span></span>
+          <span class="meta-chip">${icon('timer')}<span id="lobby-seconds"></span></span>
         </div>
         <button class="primary" id="start" type="button">${icon('play')}開始遊戲</button>
         <p class="error" role="alert" id="form-error"></p>
@@ -240,6 +242,8 @@ function renderHostLobby() {
 function updateRoster() {
   const players = game.players ?? [];
   const key = players.map(player => player.id).join(',');
+  el('lobby-total').textContent = game.total + ' 道題目';
+  el('lobby-seconds').textContent = '每題 ' + game.seconds + ' 秒';
   el('player-count').textContent = game.playerCount + ' 位玩家';
   const hint = game.playerCount ? '確認玩家到齊後即可開始' : '等待玩家加入…';
   if (el('player-hint').textContent !== hint) el('player-hint').textContent = hint;
@@ -379,7 +383,7 @@ function renderQuestion() {
 
   if (playerMode) {
     main.innerHTML = `<section class="panel player-question">
-      <div class="mobile-clock" id="meter"><p class="clock-caption"><span>${progress}</span><span class="clock-value" role="timer">${icon('timer')}<strong id="clock">10</strong> 秒</span></p>
+      <div class="mobile-clock" id="meter"><p class="clock-caption"><span>${progress}</span><span class="clock-value" role="timer">${icon('timer')}<strong id="clock">${game.seconds}</strong> 秒</span></p>
       <div class="clock-track" aria-hidden="true"><i></i></div></div>
       <div class="question-panel">${heading}
         <form id="answer-form">
@@ -401,7 +405,7 @@ function renderQuestion() {
         `<i class="${step < index ? 'past' : step === index ? 'current' : ''}"></i>`).join('')}</div>
       ${heading}<div class="${answerLayout}">${answers}</div></section>
       <aside class="panel timer-panel"><h2>作答倒數</h2>
-        <div class="timer-dial" id="meter"><div class="timer-core" role="timer"><strong id="clock">10</strong><span>秒</span></div></div>
+        <div class="timer-dial" id="meter"><div class="timer-core" role="timer"><strong id="clock">${game.seconds}</strong><span>秒</span></div></div>
         <p class="answer-count" id="answer-count"></p>
       </aside></div>
       <section class="panel participation" aria-labelledby="participation-title">
@@ -502,7 +506,7 @@ function renderResults() {
   el('new-game')?.addEventListener('click', async () => {
     const button = el('new-game');
     button.disabled = true;
-    try { await createRoom(); } catch (error) {
+    try { await createRoom(code); } catch (error) {
       displayError(error);
       button.disabled = false;
     }
@@ -661,8 +665,8 @@ async function loadRoom() {
   }
 }
 
-async function createRoom() {
-  const { data } = await request('/api/rooms', {});
+async function createRoom(copyFrom) {
+  const { data } = await request('/api/rooms', copyFrom ? { copyFrom } : {});
   generation++;
   clearTimeout(poll);
   game = null;

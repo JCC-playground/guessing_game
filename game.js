@@ -4,28 +4,60 @@ import { imageContentType } from './question-images.js';
 import { questions } from './questions.js';
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-const questionMs = 10_000;
 const readyMs = 3_000;
 const token = () => randomBytes(24).toString('hex');
 
 const nonemptyText = value => typeof value === 'string' && Boolean(value.trim());
 
 function validateQuestionBank(bank) {
-  if (!Array.isArray(bank) || bank.length !== 10) throw new Error('題庫必須有 10 題。');
+  if (!Array.isArray(bank) || bank.length < 1 || bank.length > 100) throw new GameError(400, '題庫須有 1 至 100 題。');
   for (const [index, question] of bank.entries()) {
     const label = '第 ' + (index + 1) + ' 題';
     if (!question || !nonemptyText(question.text) || !Array.isArray(question.options) || question.options.length !== 4 ||
       !Number.isInteger(question.answer) || question.answer < 0 || question.answer > 3) {
-      throw new Error(label + '必須有題目、4 個選項與有效的正解。');
+      throw new GameError(400, label + '必須有題目、4 個選項與有效的正解。');
     }
     for (const [choice, option] of question.options.entries()) {
       if (nonemptyText(option)) continue;
       if (option && typeof option === 'object' && !Array.isArray(option) && imageContentType(option.image) &&
         (nonemptyText(option.alt) || nonemptyText(option.text)) &&
         (option.text === undefined || nonemptyText(option.text)) && (option.alt === undefined || nonemptyText(option.alt))) continue;
-      throw new Error(label + '的 ' + 'ABCD'[choice] + ' 選項須提供文字，或有效的圖片路徑與說明。');
+      throw new GameError(400, label + '的 ' + 'ABCD'[choice] + ' 選項須提供文字，或有效的圖片路徑與說明。');
     }
   }
+}
+
+function defaultSettings(bank) {
+  return { seconds: 10, shuffle: false, limit: null, questions: bank.map(question => ({ ...question, enabled: true })) };
+}
+
+function readSettings(room) {
+  return room.settings ? JSON.parse(room.settings) : defaultSettings(JSON.parse(room.deck));
+}
+
+function validateSettings({ seconds, shuffle, limit, questions: bank }) {
+  validateQuestionBank(bank);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 300) throw new GameError(400, '每題秒數須為 1 至 300 的整數。');
+  if (typeof shuffle !== 'boolean' || bank.some(question => typeof question.enabled !== 'boolean')) {
+    throw new GameError(400, '請確認是否隨機播放，以及每題是否出題。');
+  }
+  const enabledCount = bank.filter(question => question.enabled).length;
+  if (!enabledCount) throw new GameError(400, '請至少勾選一道出題。');
+  if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > enabledCount)) {
+    throw new GameError(400, '本場出題數須介於 1 與勾選題數之間。');
+  }
+  return { seconds, shuffle, limit, questions: bank.map(({ text, options, answer, enabled }) => ({
+    text, answer, enabled,
+    options: options.map(option => {
+      if (typeof option === 'string') return option;
+      const { text, alt, image } = option;
+      return { text, alt, image };
+    }),
+  })) };
+}
+
+function requireHost(room, credential) {
+  if (credential !== room.host_token) throw new GameError(403, '只有本場主持人可以執行這項操作。');
 }
 
 export class GameError extends Error {
@@ -43,7 +75,8 @@ export function openGame(path, now, questionBank = questions) {
     PRAGMA journal_mode = WAL;
     PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS rooms (
-      code TEXT PRIMARY KEY, host_token TEXT NOT NULL, start_at INTEGER, deck TEXT NOT NULL
+      code TEXT PRIMARY KEY, host_token TEXT NOT NULL, start_at INTEGER, deck TEXT NOT NULL,
+      settings TEXT, question_seconds INTEGER NOT NULL DEFAULT 10
     );
     CREATE TABLE IF NOT EXISTS players (
       id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(code),
@@ -56,8 +89,24 @@ export function openGame(path, now, questionBank = questions) {
     );
   `);
 
+  // Existing rooms retain their saved order and ten-second clock after upgrading.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const columns = new Set(db.prepare('PRAGMA table_info(rooms)').all().map(column => column.name));
+    if (!columns.has('settings')) db.exec('ALTER TABLE rooms ADD COLUMN settings TEXT');
+    if (!columns.has('question_seconds')) {
+      db.exec('ALTER TABLE rooms ADD COLUMN question_seconds INTEGER NOT NULL DEFAULT 10');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
+
   const findRoom = db.prepare('SELECT * FROM rooms WHERE code = ?');
-  const insertRoom = db.prepare('INSERT OR IGNORE INTO rooms (code, host_token, deck) VALUES (?, ?, ?)');
+  const insertRoom = db.prepare('INSERT OR IGNORE INTO rooms (code, host_token, deck, settings) VALUES (?, ?, ?, ?)');
+  const updateSettings = db.prepare('UPDATE rooms SET settings = ? WHERE code = ?');
   const findPlayer = db.prepare('SELECT id, name, department FROM players WHERE room = ? AND token = ?');
   const insertPlayer = db.prepare(`
     INSERT OR IGNORE INTO players (room, token, name, department)
@@ -65,7 +114,7 @@ export function openGame(path, now, questionBank = questions) {
   `);
   const findPlayers = db.prepare('SELECT id, name, department FROM players WHERE room = ? ORDER BY id');
   const countPlayers = db.prepare('SELECT COUNT(*) AS count FROM players WHERE room = ?');
-  const startRoom = db.prepare('UPDATE rooms SET start_at = ? WHERE code = ? AND start_at IS NULL');
+  const startRoom = db.prepare('UPDATE rooms SET start_at = ?, deck = ?, question_seconds = ? WHERE code = ? AND start_at IS NULL');
   const findAnswer = db.prepare('SELECT choice, elapsed AS elapsedMs FROM answers WHERE player = ? AND question = ?');
   const insertAnswer = db.prepare('INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, ?)');
   const findAnswerStatus = db.prepare(`
@@ -94,6 +143,7 @@ export function openGame(path, now, questionBank = questions) {
     const startAt = game.start_at;
     if (startAt === null) return { phase: 'lobby' };
     if (time < startAt) return { phase: 'starting', startAt, deadline: startAt };
+    const questionMs = game.question_seconds * 1000;
     const index = Math.floor((time - startAt) / questionMs);
     if (index >= total) return { phase: 'finished' };
     const questionStart = startAt + index * questionMs;
@@ -102,19 +152,22 @@ export function openGame(path, now, questionBank = questions) {
 
   function state(game, credential, { showCorrectness = false } = {}) {
     const serverNow = now();
-    const deck = JSON.parse(game.deck);
-    const { index, ...timing } = phase(game, serverNow, deck.length);
+    const settings = game.start_at === null ? readSettings(game) : null;
+    const deck = settings ? settings.questions.filter(question => question.enabled) : JSON.parse(game.deck);
+    const total = settings?.limit ?? deck.length;
+    const { index, ...timing } = phase(game, serverNow, total);
     const isHost = credential === game.host_token;
     const player = credential && !isHost ? findPlayer.get(game.code, credential) : null;
     const result = {
-      code: game.code, serverNow, total: deck.length, seconds: questionMs / 1000,
+      code: game.code, serverNow, total, seconds: settings?.seconds ?? game.question_seconds,
       playerCount: countPlayers.get(game.code).count, ...timing,
     };
     if (player) result.me = { name: player.name, department: player.department };
     if (['lobby', 'starting'].includes(timing.phase)) {
       if (isHost) result.players = findPlayers.all(game.code);
       if (isHost || player) {
-        const images = new Set(deck.flatMap(question => question.options.map(option => option.image).filter(Boolean)));
+        const available = settings?.shuffle ? deck : deck.slice(0, total);
+        const images = new Set(available.flatMap(question => question.options.map(option => option.image).filter(Boolean)));
         if (images.size) result.imageAssets = [...images];
       }
     }
@@ -143,11 +196,27 @@ export function openGame(path, now, questionBank = questions) {
     return result;
   }
 
-  function create() {
+  function getSettings(game, credential) {
+    requireHost(game, credential);
+    return { settings: readSettings(game), appliesToNextGame: game.start_at !== null };
+  }
+
+  function saveSettings(game, credential, body) {
+    requireHost(game, credential);
+    const settings = validateSettings(body);
+    updateSettings.run(JSON.stringify(settings), game.code);
+    return getSettings(room(game.code), credential);
+  }
+
+  function create({ copyFrom } = {}, credential) {
+    if (copyFrom !== undefined && (typeof copyFrom !== 'string' || !/^[A-Z2-9]{6}$/.test(copyFrom))) {
+      throw new GameError(400, '無法辨識要沿用設定的房號。');
+    }
+    const settings = copyFrom ? getSettings(room(copyFrom), credential).settings : defaultSettings(questionBank);
     const hostToken = token();
     for (let attempt = 0; attempt < 8; attempt++) {
       const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
-      if (insertRoom.run(code, hostToken, deckJson).changes) return { code, hostToken };
+      if (insertRoom.run(code, hostToken, deckJson, JSON.stringify(settings)).changes) return { code, hostToken };
     }
     throw new GameError(503, '目前無法建立房間，請再試一次。');
   }
@@ -170,8 +239,18 @@ export function openGame(path, now, questionBank = questions) {
   }
 
   function start(game, credential) {
-    if (credential !== game.host_token) throw new GameError(403, '只有主持人可以開始遊戲。');
-    startRoom.run(now() + readyMs, game.code);
+    requireHost(game, credential);
+    if (game.start_at === null) {
+      const settings = readSettings(game);
+      const deck = settings.questions.filter(question => question.enabled);
+      if (settings.shuffle) {
+        for (let position = deck.length - 1; position > 0; position--) {
+          const swap = randomInt(position + 1);
+          [deck[position], deck[swap]] = [deck[swap], deck[position]];
+        }
+      }
+      startRoom.run(now() + readyMs, JSON.stringify(deck.slice(0, settings.limit ?? deck.length)), settings.seconds, game.code);
+    }
     return state(room(game.code), credential);
   }
 
@@ -199,5 +278,5 @@ export function openGame(path, now, questionBank = questions) {
     return saved;
   }
 
-  return { room, state, create, register, start, answer, close: () => db.close() };
+  return { room, state, create, register, start, answer, getSettings, saveSettings, requireHost, close: () => db.close() };
 }
