@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { imageContentType } from './question-images.js';
 import { questions } from './questions.js';
 
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -7,12 +8,24 @@ const questionMs = 10_000;
 const readyMs = 3_000;
 const token = () => randomBytes(24).toString('hex');
 
-if (questions.length !== 10 || questions.some(question =>
-  typeof question.text !== 'string' || !question.text.trim() ||
-  question.options?.length !== 4 || question.options.some(option => typeof option !== 'string' || !option.trim()) ||
-  !Number.isInteger(question.answer) || question.answer < 0 || question.answer > 3
-)) {
-  throw new Error('題庫必須有 10 題，每題包含 4 個選項與有效的正解。');
+const nonemptyText = value => typeof value === 'string' && Boolean(value.trim());
+
+function validateQuestionBank(bank) {
+  if (!Array.isArray(bank) || bank.length !== 10) throw new Error('題庫必須有 10 題。');
+  for (const [index, question] of bank.entries()) {
+    const label = '第 ' + (index + 1) + ' 題';
+    if (!question || !nonemptyText(question.text) || !Array.isArray(question.options) || question.options.length !== 4 ||
+      !Number.isInteger(question.answer) || question.answer < 0 || question.answer > 3) {
+      throw new Error(label + '必須有題目、4 個選項與有效的正解。');
+    }
+    for (const [choice, option] of question.options.entries()) {
+      if (nonemptyText(option)) continue;
+      if (option && typeof option === 'object' && !Array.isArray(option) && imageContentType(option.image) &&
+        (nonemptyText(option.alt) || nonemptyText(option.text)) &&
+        (option.text === undefined || nonemptyText(option.text)) && (option.alt === undefined || nonemptyText(option.alt))) continue;
+      throw new Error(label + '的 ' + 'ABCD'[choice] + ' 選項須提供文字，或有效的圖片路徑與說明。');
+    }
+  }
 }
 
 export class GameError extends Error {
@@ -22,7 +35,8 @@ export class GameError extends Error {
   }
 }
 
-export function openGame(path, now) {
+export function openGame(path, now, questionBank = questions) {
+  validateQuestionBank(questionBank);
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA foreign_keys = ON;
@@ -68,7 +82,7 @@ export function openGame(path, now) {
     GROUP BY players.id
     ORDER BY score DESC, correctTime ASC, players.id ASC
   `);
-  const deckJson = JSON.stringify(questions);
+  const deckJson = JSON.stringify(questionBank);
 
   function room(code) {
     const result = findRoom.get(code);
@@ -97,7 +111,13 @@ export function openGame(path, now) {
       playerCount: countPlayers.get(game.code).count, ...timing,
     };
     if (player) result.me = { name: player.name, department: player.department };
-    if (isHost && ['lobby', 'starting'].includes(timing.phase)) result.players = findPlayers.all(game.code);
+    if (['lobby', 'starting'].includes(timing.phase)) {
+      if (isHost) result.players = findPlayers.all(game.code);
+      if (isHost || player) {
+        const images = new Set(deck.flatMap(question => question.options.map(option => option.image).filter(Boolean)));
+        if (images.size) result.imageAssets = [...images];
+      }
+    }
     if (timing.phase === 'question') {
       const { text, options } = deck[index];
       result.question = { index, text, options };

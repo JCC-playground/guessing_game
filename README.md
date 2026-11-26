@@ -18,11 +18,29 @@ npm start
 
 ## 設定
 
-- 題庫放在 `questions.js`，每題的 `answer` 是正確選項的索引（A 為 0，D 為 3）。修改題庫並重新啟動後，新建的房間會採用新題目。
 - 可用 `PORT=8080 npm start` 指定通訊埠。若主機有多張網卡，或使用反向代理，可在啟動時設定 `PUBLIC_URL` 為參賽者可連到的網址，讓 QR Code 使用該網址。
 - 房間、報名和作答資料會存入本機 `.data/quiz.sqlite`。主持人的房間權限儲存在建立房間的瀏覽器中。完成後按「開新一場」會產生新的房號和 QR Code。
 
 執行 `npm test` 可驗證註冊、作答時間、重送和排名。
+
+### 題庫與圖片選項
+
+在 `questions.js` 編輯題庫。一場有 10 題，每題有 4 個選項，可混用純文字、只有圖片和圖文並列的選項。`answer` 是正確選項的索引，A、B、C、D 分別對應 0、1、2、3。
+
+```js
+{
+  text: '哪個選項裡的動物會飛？',
+  options: [
+    '貓',
+    { image: '/images/questions/macaw.jpg', alt: '站在樹枝上的鸚鵡' },
+    { text: '錦鯉', image: '/images/questions/koi.jpg' },
+    '海豚',
+  ],
+  answer: 1,
+}
+```
+
+把圖片放進 `public/images/questions/`，題庫路徑從 `/images/questions/` 開始。支援 JPG、PNG、WebP、GIF 和 AVIF。只有圖片的選項要填 `alt`，圖文選項可用 `text` 作為圖片說明，也可另填 `alt`。主持人和已登記的手機會在開賽前預載圖片。修改題庫後，重新啟動伺服器並建立新房間即可採用新題目。
 
 ## 200 人壓力測試
 

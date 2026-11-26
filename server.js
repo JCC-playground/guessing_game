@@ -1,10 +1,12 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { networkInterfaces } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { GameError, openGame } from './game.js';
+import { imageContentType, imagePrefix } from './question-images.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const staticFiles = new Map([
@@ -12,8 +14,9 @@ const staticFiles = new Map([
   ['/play', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
-  ['/images/lightning.jpg', ['images/lightning.jpg', 'image/jpeg']],
 ]);
+const publicRoot = resolve(root, 'public');
+const imageRoot = realpathSync(resolve(publicRoot, 'images')) + sep;
 
 function localOrigin(port) {
   const interfaces = networkInterfaces();
@@ -26,8 +29,8 @@ function localOrigin(port) {
   return 'http://localhost:' + port;
 }
 
-function reply(response, status, type, body) {
-  response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+function reply(response, status, type, body, cacheControl = 'no-store') {
+  response.writeHead(status, { 'Content-Type': type, 'Cache-Control': cacheControl });
   response.end(body);
 }
 
@@ -52,14 +55,32 @@ async function jsonBody(request) {
   }
 }
 
+async function serveImage(path, method, response) {
+  const notFound = () => json(response, 404, { error: '找不到圖片。' });
+  let decoded;
+  try { decoded = decodeURIComponent(path); } catch { return notFound(); }
+  const type = imageContentType(decoded);
+  if (!type) return notFound();
+  try {
+    const file = await realpath(resolve(publicRoot, '.' + decoded));
+    if (!file.startsWith(imageRoot) || !(await stat(file)).isFile()) return notFound();
+    const data = method === 'GET' ? await readFile(file) : undefined;
+    return reply(response, 200, type, data, 'public, max-age=300');
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) return notFound();
+    throw error;
+  }
+}
+
 export function createApp({
   databasePath = resolve(root, '.data', 'quiz.sqlite'),
   joinOrigin = process.env.PUBLIC_URL,
   now = Date.now,
+  questionBank,
   demo,
 } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
-  const game = openGame(databasePath, now);
+  const game = openGame(databasePath, now, questionBank);
   const files = new Map(Array.from(staticFiles, ([route, [file, type]]) =>
     [route, [type, readFileSync(resolve(root, 'public', file))]]));
   const configuredOrigin = joinOrigin ? new URL(joinOrigin).origin : '';
@@ -128,6 +149,9 @@ export function createApp({
             "default-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'self'; form-action 'self'");
         }
         return reply(response, 200, type, method === 'HEAD' ? undefined : body);
+      }
+      if ((method === 'GET' || method === 'HEAD') && path.startsWith(imagePrefix)) {
+        return await serveImage(path, method, response);
       }
 
       return json(response, 404, { error: '找不到這個頁面。' });

@@ -58,6 +58,16 @@ let receipt = null;
 let roster = '';
 let connectionState = '';
 let clockText = '';
+const preloadedImages = new Set();
+
+function preloadQuestionImages(images = []) {
+  for (const url of images) {
+    if (preloadedImages.has(url)) continue;
+    preloadedImages.add(url);
+    const image = new Image();
+    image.src = url;
+  }
+}
 
 function setConnection(status) {
   if (status === connectionState) return;
@@ -364,12 +374,8 @@ function renderQuestion() {
   const { index, text, options } = game.question;
   const progress = '第 ' + (index + 1) + ' / ' + game.total + ' 題';
   const heading = `<h1 id="view-title" tabindex="-1">${safe(text)}</h1>`;
-  const answers = options.map((option, choice) => {
-    const content = `<span class="answer-key" aria-hidden="true">${choices[choice]}</span><span>${safe(option)}</span>`;
-    return playerMode
-      ? `<label class="answer" data-choice="${choice}"><input type="radio" name="choice" value="${choice}" aria-label="${choices[choice]} ${safe(option)}">${content}</label>`
-      : `<div class="answer" data-choice="${choice}">${content}</div>`;
-  }).join('');
+  const answerLayout = options.some(option => option.image) ? 'answers has-images' : 'answers';
+  const answers = options.map(renderAnswerOption).join('');
 
   if (playerMode) {
     main.innerHTML = `<section class="panel player-question">
@@ -377,7 +383,7 @@ function renderQuestion() {
       <div class="clock-track" aria-hidden="true"><i></i></div></div>
       <div class="question-panel">${heading}
         <form id="answer-form">
-          <fieldset class="answers" id="answer-options"><legend class="sr-only">選擇答案</legend>${answers}</fieldset>
+          <fieldset class="${answerLayout}" id="answer-options"><legend class="sr-only">選擇答案</legend>${answers}</fieldset>
           <button type="submit" id="submit-answer" class="primary" disabled>${icon('send')}送出答案</button>
           <p id="answer-message" class="answer-confirmation" role="status" hidden></p>
           <p id="form-error" class="error" role="alert"></p>
@@ -393,7 +399,7 @@ function renderQuestion() {
       <section class="panel question-panel"><p class="eyebrow">${icon('layers')}${progress}</p>
       <div class="step-strip" aria-hidden="true">${Array.from({ length: game.total }, (_, step) =>
         `<i class="${step < index ? 'past' : step === index ? 'current' : ''}"></i>`).join('')}</div>
-      ${heading}<div class="answers">${answers}</div></section>
+      ${heading}<div class="${answerLayout}">${answers}</div></section>
       <aside class="panel timer-panel"><h2>作答倒數</h2>
         <div class="timer-dial" id="meter"><div class="timer-core" role="timer"><strong id="clock">10</strong><span>秒</span></div></div>
         <p class="answer-count" id="answer-count"></p>
@@ -410,6 +416,29 @@ function renderQuestion() {
         <p class="muted" id="participation-empty" hidden>本場尚無玩家加入。</p>
       </section>`;
   }
+  for (const image of main.querySelectorAll('.answer-media img')) {
+    const showFallback = () => {
+      image.hidden = true;
+      image.nextElementSibling.hidden = false;
+    };
+    image.addEventListener('error', showFallback, { once: true });
+    if (image.complete && !image.naturalWidth) showFallback();
+  }
+}
+
+function renderAnswerOption(option, choice) {
+  const { text, image, alt = text } = typeof option === 'string' ? { text: option } : option;
+  const letter = choices[choice];
+  const description = [text, alt !== text ? alt : null].filter(Boolean).join(' ');
+  const media = image ? `<span class="answer-media">
+    <img src="${safe(image)}" alt="${safe(alt === text ? '' : alt)}" decoding="async">
+    <span class="answer-image-fallback" hidden>圖片無法載入 · ${safe(alt)}</span></span>` : '';
+  const content = `<span class="answer-key" aria-hidden="true">${letter}</span>
+    <span class="answer-copy">${media}${text ? `<span>${safe(text)}</span>` : ''}</span>`;
+  const attributes = `class="answer${image ? ' answer--image' : ''}" data-choice="${choice}"`;
+  return playerMode
+    ? `<label ${attributes}><input type="radio" name="choice" value="${choice}" aria-label="${letter} ${safe(description)}">${content}</label>`
+    : `<div ${attributes}>${content}</div>`;
 }
 
 function updateParticipation() {
@@ -557,6 +586,7 @@ function applyState({ data, sentAt }) {
     game = null;
     currentView = '';
   }
+  preloadQuestionImages(data.imageAssets);
   const received = performance.now();
   serverNow = data.serverNow + Math.min(120, (received - sentAt) / 2);
   syncedAt = received;
