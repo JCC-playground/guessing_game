@@ -1,3 +1,5 @@
+import { createNarrator } from './narration.js';
+
 const byId = id => document.getElementById(id);
 const form = byId('settings-form');
 const list = byId('question-list');
@@ -16,6 +18,18 @@ let revision = 0;
 let savedRevision = 0;
 let saving = false;
 let uploads = 0;
+let previewAttempt = 0;
+const narrationPreview = createNarrator({
+  onStatus(status) {
+    const message = byId('recording-playback');
+    if (message) message.textContent = status === 'recording' ? '正在試聽錄音' : '';
+  },
+});
+
+function stopRecordingPreview() {
+  previewAttempt++;
+  narrationPreview.stop();
+}
 
 function storedHost() {
   try {
@@ -67,8 +81,8 @@ function fromSettings(settings) {
 function toSettings() {
   return {
     ...draft,
-    questions: draft.questions.map(({ text, answer, enabled, options }) => ({
-      text: text.trim(), answer, enabled,
+    questions: draft.questions.map(({ text, answer, enabled, options, narration }) => ({
+      text: text.trim(), answer, enabled, ...(narration && { narration }),
       options: options.map(option => {
         const text = option.text.trim();
         if (option.kind === 'text') return text;
@@ -99,7 +113,7 @@ function updateOverview() {
 
 function updateSaveState() {
   byId('save-settings').disabled = saving || uploads > 0;
-  byId('admin-status').textContent = uploads ? '正在上傳圖片…'
+  byId('admin-status').textContent = uploads ? '正在上傳檔案…'
     : saving ? '正在儲存設定…'
     : revision !== savedRevision ? '有尚未儲存的變更'
     : savedRevision > 0 ? '設定已儲存' : '設定已載入';
@@ -178,6 +192,7 @@ function updatePreview(card, image) {
 
 function renderEditor() {
   const question = draft.questions[selected];
+  stopRecordingPreview();
   editor.innerHTML = `<div class="admin-section-title">
     <div><h2 id="editor-title">編輯第 ${selected + 1} 題</h2><p class="muted">設定四個選項並選出正解。</p></div>
     <div class="admin-moves">
@@ -187,12 +202,32 @@ function renderEditor() {
     </div>
   </div>
   <label class="field"><span>題目內容</span><textarea id="question-text" rows="2" required>${escapeHtml(question.text)}</textarea></label>
+  <section class="admin-recording" aria-labelledby="recording-title">
+    <div><h3 id="recording-title">真人錄音</h3><p id="recording-state" class="muted"></p></div>
+    <label class="field"><span>上傳題目錄音</span><input type="file" data-recording-upload accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4"><small>MP3、WAV 或 M4A，最多 8 MB。</small></label>
+    <div class="recording-actions">
+      <button type="button" class="secondary admin-small" id="recording-preview">試聽錄音</button>
+      <button type="button" class="secondary admin-small" id="recording-stop">停止試聽</button>
+      <button type="button" class="secondary admin-small" id="recording-remove">移除錄音</button>
+      <span id="recording-playback" class="muted" role="status"></span>
+    </div>
+    <p class="error" id="recording-error" role="alert"></p>
+  </section>
   <fieldset class="admin-choices"><legend>選項與正解</legend>
     ${question.options.map((option, index) => optionMarkup(option, letters[index], index, question.answer)).join('')}
   </fieldset>`;
   for (const [index, card] of [...editor.querySelectorAll('[data-option]')].entries()) {
     setOptionVisibility(card, question.options[index]);
   }
+  updateRecordingControls(question);
+}
+
+function updateRecordingControls(question) {
+  const configured = Boolean(question.narration);
+  byId('recording-state').textContent = configured ? '換題時會播放這段錄音。' : '目前使用繁體中文系統朗讀。';
+  byId('recording-preview').disabled = !configured || !narrationPreview.supported;
+  byId('recording-stop').disabled = !configured || !narrationPreview.supported;
+  byId('recording-remove').disabled = !configured;
 }
 
 function chooseQuestion(index, focusEditor = false) {
@@ -224,16 +259,18 @@ function inputOptionField(event) {
   markChanged();
 }
 
-async function uploadImage(event) {
+async function uploadMedia(event) {
   const input = event.target;
   const file = input.files?.[0];
-  if (!input.hasAttribute('data-upload') || !file) return;
-  const card = input.closest('[data-option]');
-  const option = draft.questions[selected].options[Number(card.dataset.option)];
-  const error = card.querySelector('[data-upload-error]');
+  const isRecording = input.hasAttribute('data-recording-upload');
+  if (!file || (!isRecording && !input.hasAttribute('data-upload'))) return;
+  const question = draft.questions[selected];
+  const card = isRecording ? null : input.closest('[data-option]');
+  const error = isRecording ? byId('recording-error') : card.querySelector('[data-upload-error]');
+  const maxSize = isRecording ? 8 : 2;
   error.textContent = '';
-  if (file.size > 2 * 1024 * 1024) {
-    error.textContent = '圖片須在 2 MB 以內。';
+  if (file.size > maxSize * 1024 * 1024) {
+    error.textContent = (isRecording ? '錄音' : '圖片') + '須在 ' + maxSize + ' MB 以內。';
     input.value = '';
     return;
   }
@@ -241,16 +278,25 @@ async function uploadImage(event) {
   input.disabled = true;
   updateSaveState();
   try {
-    const uploaded = await request(settingsPath('images'), { method: 'POST', file });
-    option.image = uploaded.image;
-    if (card.isConnected) {
-      card.querySelector('[data-field="image"]').value = option.image;
-      updatePreview(card, option.image);
+    const uploaded = await request(settingsPath(isRecording ? 'narration' : 'images'), { method: 'POST', file });
+    if (isRecording) {
+      question.narration = uploaded.narration;
+      if (draft.questions[selected] === question) {
+        stopRecordingPreview();
+        updateRecordingControls(question);
+      }
+    } else {
+      const option = question.options[Number(card.dataset.option)];
+      option.image = uploaded.image;
+      if (card.isConnected) {
+        card.querySelector('[data-field="image"]').value = option.image;
+        updatePreview(card, option.image);
+      }
     }
     markChanged();
   } catch (problem) {
-    const message = problem.status ? problem.message : '圖片上傳失敗，請再試一次。';
-    (card.isConnected ? error : byId('admin-error')).textContent = message;
+    const message = problem.status ? problem.message : '上傳失敗，請再試一次。';
+    (error.isConnected ? error : byId('admin-error')).textContent = message;
   } finally {
     input.value = '';
     input.disabled = false;
@@ -276,8 +322,25 @@ byId('add-question').addEventListener('click', () => {
   markChanged();
 });
 editor.addEventListener('input', inputOptionField);
-editor.addEventListener('change', uploadImage);
+editor.addEventListener('change', uploadMedia);
 editor.addEventListener('click', event => {
+  const question = draft.questions[selected];
+  if (event.target.id === 'recording-preview' && question.narration) {
+    const error = byId('recording-error');
+    error.textContent = '';
+    narrationPreview.unlock();
+    const attempt = ++previewAttempt;
+    void narrationPreview.play({ narration: question.narration }).then(played => {
+      if (!played && attempt === previewAttempt && error.isConnected) error.textContent = '無法試聽錄音，請檢查檔案。';
+    });
+  }
+  if (event.target.id === 'recording-stop') stopRecordingPreview();
+  if (event.target.id === 'recording-remove') {
+    stopRecordingPreview();
+    delete question.narration;
+    updateRecordingControls(question);
+    markChanged();
+  }
   const move = event.target.closest('[data-move]');
   if (move) {
     const index = selected + Number(move.dataset.move);
@@ -327,6 +390,7 @@ form.addEventListener('submit', async event => {
 window.addEventListener('beforeunload', event => {
   if (revision !== savedRevision || uploads) event.preventDefault();
 });
+window.addEventListener('pagehide', stopRecordingPreview);
 
 async function load() {
   byId('admin-loading').textContent = '正在載入設定…';

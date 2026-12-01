@@ -1,3 +1,5 @@
+import { createNarrator } from './narration.js';
+
 const shapes = {
   bolt: '<path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/>',
   screen: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/>',
@@ -15,6 +17,7 @@ const shapes = {
   cross: '<path d="m6 6 12 12M18 6 6 18"/>',
   trophy: '<path d="M8 21h8m-4-4v4M7 4h10v6a5 5 0 0 1-10 0V4Zm0 2H3v2a3 3 0 0 0 4 3m10-5h4v2a3 3 0 0 1-4 3"/>',
   send: '<path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/>',
+  speak: '<path d="M3 9v6h4l5 4V5L7 9H3Zm13 0a4.2 4.2 0 0 1 0 6m2.5-8a7 7 0 0 1 0 10"/>',
 };
 const icon = (name) => '<svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + shapes[name] + '</svg>';
 const el = (id) => document.getElementById(id);
@@ -60,6 +63,55 @@ let roster = '';
 let connectionState = '';
 let clockText = '';
 const preloadedImages = new Set();
+let narrationRound = null;
+let narrationEnabled = saved('quiz-narration') !== 'off';
+const narrator = playerMode ? null : createNarrator({
+  onStatus(status) {
+    const message = el('narration-state');
+    if (message) message.textContent = ({ recording: '正在播放題目錄音', speech: '正在朗讀題目' })[status] ?? '';
+  },
+});
+
+function narrationControl() {
+  return narrator?.supported
+    ? `<button class="secondary narration-control" type="button" id="narration-toggle" aria-label="題目朗讀">${icon('speak')}<span></span></button>` : '';
+}
+
+function updateNarrationControl() {
+  const control = el('narration-toggle');
+  if (!control) return;
+  const needsGesture = game?.phase === 'question' && !narrator.unlocked;
+  control.setAttribute('aria-pressed', String(narrationEnabled && !needsGesture));
+  control.querySelector('span').textContent = narrationEnabled && !needsGesture ? '朗讀開啟' : '開啟朗讀';
+}
+
+function stopNarration() {
+  narrator?.stop();
+  narrationRound = null;
+}
+
+function narrateQuestion() {
+  if (!narrator?.unlocked || !narrationEnabled || game?.phase !== 'question' || remaining() <= 0) return;
+  const key = game.code + ':' + game.question.index;
+  if (key === narrationRound) return;
+  narrationRound = key;
+  void narrator.play(game.question, () => narrationRound === key && remaining() > 0);
+}
+
+main.addEventListener('click', event => {
+  if (!event.target.closest('#narration-toggle')) return;
+  if (!(narrationEnabled && !narrator.unlocked && game?.phase === 'question')) narrationEnabled = !narrationEnabled;
+  remember('quiz-narration', narrationEnabled ? 'on' : 'off');
+  if (narrationEnabled) {
+    narrator.unlock();
+    narrator.preload(game?.narrationAssets);
+    narrateQuestion();
+  } else {
+    stopNarration();
+  }
+  updateNarrationControl();
+});
+window.addEventListener('pagehide', stopNarration);
 
 function preloadQuestionImages(images = []) {
   for (const url of images) {
@@ -150,7 +202,7 @@ function renderDemoLobby() {
         <img class="hero-art" src="/images/lightning.jpg" alt="" width="1152" height="768">
         <div class="hero-content"><h2>${game.demo.target} 人<br><span>同步作答。</span></h2>
           <div class="hero-meta"><span class="meta-chip">${icon('layers')}10 道題目</span><span class="meta-chip">${icon('timer')}每題 10 秒</span></div>
-          <button class="primary" type="button" id="run-demo"></button>
+          <div class="hero-buttons"><button class="primary" type="button" id="run-demo"></button>${narrationControl()}</div>
           <p class="error" id="form-error" role="alert"></p>
         </div>
       </section>
@@ -192,6 +244,7 @@ function updateDemoLobby() {
 
 async function startDemo(event) {
   const button = event.currentTarget;
+  if (narrationEnabled) narrator?.unlock();
   button.disabled = true;
   generation++;
   clearTimeout(poll);
@@ -215,7 +268,7 @@ function renderHostLobby() {
           <span class="meta-chip">${icon('layers')}<span id="lobby-total"></span></span>
           <span class="meta-chip">${icon('timer')}<span id="lobby-seconds"></span></span>
         </div>
-        <button class="primary" id="start" type="button">${icon('play')}開始遊戲</button>
+        <div class="hero-buttons"><button class="primary" id="start" type="button">${icon('play')}開始遊戲</button>${narrationControl()}</div>
         <p class="error" role="alert" id="form-error"></p>
       </div>
     </section>
@@ -283,6 +336,7 @@ async function copyJoin() {
 
 async function startGame() {
   const button = el('start');
+  if (narrationEnabled) narrator?.unlock();
   button.disabled = true;
   el('form-error').textContent = '';
   try {
@@ -407,6 +461,7 @@ function renderQuestion() {
       <aside class="panel timer-panel"><h2>作答倒數</h2>
         <div class="timer-dial" id="meter"><div class="timer-core" role="timer"><strong id="clock">${game.seconds}</strong><span>秒</span></div></div>
         <p class="answer-count" id="answer-count"></p>
+        <div class="timer-narration">${narrationControl()}<p class="muted" id="narration-state"></p></div>
       </aside></div>
       <section class="panel participation" aria-labelledby="participation-title">
         <div class="participation-heading">
@@ -574,6 +629,7 @@ function tick() {
     meter.dataset.low = left <= 3000;
   }
   if (playerMode && game.phase === 'question' && left <= 0) updateAnswerControls();
+  if (left <= 0 && narrationRound) stopNarration();
 }
 
 function viewFor(state) {
@@ -594,11 +650,13 @@ function applyState({ data, sentAt }) {
   const received = performance.now();
   serverNow = data.serverNow + Math.min(120, (received - sentAt) / 2);
   syncedAt = received;
-  game = { ...game, ...data, question: data.question, deadline: data.deadline };
+  game = { ...game, ...data, question: data.question, deadline: data.deadline, narrationAssets: data.narrationAssets };
+  if (narrationEnabled) narrator?.preload(data.narrationAssets);
   setConnection('online');
   const view = viewFor(data);
   if (view !== currentView) {
     const focus = main.contains(document.activeElement);
+    stopNarration();
     currentView = view;
     clockText = '';
     pending = false;
@@ -610,7 +668,11 @@ function applyState({ data, sentAt }) {
       starting: renderStarting, finished: renderResults, closed: renderClosed, demo: renderDemoLobby,
     })[view]();
     if (focus) el('view-title')?.focus({ preventScroll: true });
-    if (data.question && view.startsWith('question-')) announce('第 ' + (data.question.index + 1) + ' 題。' + data.question.text);
+    updateNarrationControl();
+    if (data.question && view.startsWith('question-')) {
+      announce('第 ' + (data.question.index + 1) + ' 題。' + data.question.text);
+      narrateQuestion();
+    }
   }
   if (view === 'lobby') updateRoster();
   if (view === 'demo') updateDemoLobby();

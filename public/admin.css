@@ -25,6 +25,11 @@
 .admin-editor > .field { margin-top: 16px; }
 .admin-editor textarea, .admin-editor select { display: block; width: 100%; min-height: 44px; border: 1px solid #5a496c; border-radius: 9px; color: #fbf9ff; background: #15111e; font: inherit; padding: 8px 11px; }
 .admin-editor textarea { resize: vertical; }
+.admin-recording { margin-top: 15px; display: grid; gap: 8px; padding: 12px; border: 1px solid #463653; border-radius: 12px; background: #20192a; }
+.admin-recording h3 { font-size: 1rem; }
+.admin-recording .muted, .admin-recording .field { font-size: .875rem; }
+.admin-recording .error:empty { display: none; }
+.recording-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .admin-choices { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 11px; margin: 16px 0 0; padding: 0; border: 0; min-width: 0; }
 .admin-choices legend { font-weight: 750; margin-bottom: 7px; }
 .admin-option { padding: 12px; min-width: 0; border: 1px solid #463653; border-radius: 12px; background: #20192a; display: flex; flex-direction: column; gap: 10px; }
@@ -34,8 +39,8 @@
 .admin-correct { display: inline-flex; gap: 5px; align-items: center; font-size: .8125rem; color: #d8c7ea; }
 .admin-option .field { gap: 4px; font-size: .875rem; }
 .admin-option .field > :is(input,select) { min-height: 41px; }
-.admin-option input[type="file"] { min-height: 41px; padding: 6px; text-overflow: ellipsis; overflow: hidden; font-size: .8rem; }
-.admin-option input::file-selector-button { color: #ded0f1; background: #38284a; border: 1px solid #544067; border-radius: 5px; margin-right: 6px; min-height: 27px; font: inherit; cursor: pointer; }
+.admin-editor input[type="file"] { min-height: 41px; padding: 6px; text-overflow: ellipsis; overflow: hidden; font-size: .8rem; }
+.admin-editor input::file-selector-button { color: #ded0f1; background: #38284a; border: 1px solid #544067; border-radius: 5px; margin-right: 6px; min-height: 27px; font: inherit; cursor: pointer; }
 .admin-media { display: grid; gap: 8px; }
 .admin-image-preview { display: block; width: 100%; height: 111px; object-fit: contain; border: 1px solid #463653; border-radius: 8px; background: #15111e; }
 .admin-save { position: sticky; bottom: 10px; z-index: 1; margin-top: 16px; padding: 10px 14px; min-height: 60px; background: #21182df5; border: 1px solid #4e3a64; border-radius: 12px; box-shadow: 0 8px 24px #08060d95; }

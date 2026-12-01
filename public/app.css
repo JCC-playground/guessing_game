@@ -64,6 +64,10 @@ button:disabled { cursor: default; }
 .secondary:disabled { opacity: .6; }
 .hero .primary { min-width: 166px; min-height: 53px; }
 .hero .primary .icon { width: 18px; height: 18px; }
+.hero-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.narration-control { min-height: 40px; padding: 7px 11px; font-size: .875rem; }
+.narration-control .icon { width: 17px; height: 17px; }
+.narration-control[aria-pressed="true"] { color: #eddcff; border-color: #7351a1; }
 .join-panel { padding: 24px; display: flex; flex-direction: column; align-items: center; background: linear-gradient(150deg, #1e182a, #181521 80%); }
 .panel-heading { align-self: stretch; display: flex; gap: 12px; align-items: center; }
 .panel-icon { display: inline-grid; place-items: center; width: 41px; height: 41px; flex: 0 0 auto; color: #c9a8ff; border-radius: 10px; background: #302045; border: 1px solid #492f65; }
@@ -143,6 +147,9 @@ input::placeholder { color: #a79ab5; }
 .timer-core strong { font-size: 3.55rem; font-variant-numeric: tabular-nums; }
 .timer-core span { font-size: .88rem; color: var(--muted); margin-top: 3px; }
 .answer-count { color: var(--muted); font-size: .88rem; }
+.timer-narration { display: grid; justify-items: center; gap: 5px; margin-top: 12px; }
+.timer-narration:empty, #narration-state:empty { display: none; }
+#narration-state { font-size: .8125rem; }
 .demo-badge { padding: 5px 11px; border: 1px solid #543972; border-radius: 999px; color: #e2ccff; background: #292039; font-size: .875rem; font-weight: 750; white-space: nowrap; }
 .demo #main { padding-top: clamp(24px, 4vw, 48px); }
 .demo-lobby-stats { display: flex; flex-direction: column; justify-content: center; padding: clamp(20px, 3vw, 36px); background: linear-gradient(145deg, #221a30, #181521); }
@@ -246,7 +253,8 @@ input::placeholder { color: #a79ab5; }
   .hero-meta { margin-block: 17px 20px; }
   .players-panel { padding: 14px; margin-top: 15px; }
   .stage-grid { display: flex; flex-direction: column; }
-  .stage-grid .timer-panel { align-self: stretch; display: flex; align-items: center; justify-content: space-around; gap: 9px; padding: 10px; }
+  .stage-grid .timer-panel { align-self: stretch; display: flex; align-items: center; justify-content: space-around; flex-wrap: wrap; gap: 9px; padding: 10px; }
+  .timer-narration { flex-basis: 100%; margin-top: 0; }
   .timer-dial { width: 61px; padding: 4px; margin: 0; }
   .timer-core strong { font-size: 1.45rem; }
   .timer-core span { font-size: .75rem; margin-top: 0; }

@@ -1,5 +1,6 @@
 import { randomBytes, randomInt } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { narrationContentType } from './question-audio.js';
 import { imageContentType } from './question-images.js';
 import { questions } from './questions.js';
 
@@ -16,6 +17,9 @@ function validateQuestionBank(bank) {
     if (!question || !nonemptyText(question.text) || !Array.isArray(question.options) || question.options.length !== 4 ||
       !Number.isInteger(question.answer) || question.answer < 0 || question.answer > 3) {
       throw new GameError(400, label + '必須有題目、4 個選項與有效的正解。');
+    }
+    if (question.narration != null && !narrationContentType(question.narration)) {
+      throw new GameError(400, label + '的題目錄音無效，請重新上傳。');
     }
     for (const [choice, option] of question.options.entries()) {
       if (nonemptyText(option)) continue;
@@ -46,8 +50,8 @@ function validateSettings({ seconds, shuffle, limit, questions: bank }) {
   if (limit !== null && (!Number.isInteger(limit) || limit < 1 || limit > enabledCount)) {
     throw new GameError(400, '本場出題數須介於 1 與勾選題數之間。');
   }
-  return { seconds, shuffle, limit, questions: bank.map(({ text, options, answer, enabled }) => ({
-    text, answer, enabled,
+  return { seconds, shuffle, limit, questions: bank.map(({ text, options, answer, enabled, narration }) => ({
+    text, answer, enabled, ...(narration && { narration }),
     options: options.map(option => {
       if (typeof option === 'string') return option;
       const { text, alt, image } = option;
@@ -171,10 +175,16 @@ export function openGame(path, now, questionBank = questions) {
         if (images.size) result.imageAssets = [...images];
       }
     }
+    if (isHost && timing.phase === 'starting') {
+      const recordings = deck.slice(0, 2).map(question => question.narration).filter(Boolean);
+      if (recordings.length) result.narrationAssets = recordings;
+    }
     if (timing.phase === 'question') {
-      const { text, options } = deck[index];
+      const { text, options, narration } = deck[index];
       result.question = { index, text, options };
       if (isHost) {
+        if (narration) result.question.narration = narration;
+        if (deck[index + 1]?.narration) result.narrationAssets = [deck[index + 1].narration];
         result.players = findAnswerStatus.all(index, game.code).map(({ answered, correct, ...player }) => ({
           ...player, answered: Boolean(answered),
           ...(showCorrectness && answered ? { correct: Boolean(correct) } : {}),

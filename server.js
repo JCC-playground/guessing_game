@@ -7,6 +7,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import QRCode from 'qrcode';
 import { GameError, openGame } from './game.js';
+import { narrationContentType, narrationExtension, narrationPrefix } from './question-audio.js';
 import { imageContentType, imageExtension, imagePrefix, uploadPrefix } from './question-images.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -15,6 +16,7 @@ const staticFiles = new Map([
   ['/play', ['index.html', 'text/html; charset=utf-8']],
   ['/admin', ['admin.html', 'text/html; charset=utf-8']],
   ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
+  ['/narration.js', ['narration.js', 'text/javascript; charset=utf-8']],
   ['/admin.css', ['admin.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
@@ -94,6 +96,20 @@ async function serveImage(path, method, response, uploadDirectory) {
   }
 }
 
+async function serveNarration(path, method, response, directory) {
+  const type = narrationContentType(path);
+  if (!type) throw new GameError(404, '找不到題目錄音。');
+  try {
+    const audioRoot = await realpath(directory) + sep;
+    const file = await realpath(resolve(audioRoot, path.slice(narrationPrefix.length)));
+    if (!file.startsWith(audioRoot) || !(await stat(file)).isFile()) throw new GameError(404, '找不到題目錄音。');
+    return reply(response, 200, type, method === 'GET' ? await readFile(file) : undefined, 'public, max-age=300');
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw new GameError(404, '找不到題目錄音。');
+    throw error;
+  }
+}
+
 export function createApp({
   databasePath = resolve(root, '.data', 'quiz.sqlite'),
   joinOrigin = process.env.PUBLIC_URL,
@@ -103,7 +119,9 @@ export function createApp({
 } = {}) {
   if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
   const game = openGame(databasePath, now, questionBank);
-  const uploadDirectory = resolve(databasePath === ':memory:' ? resolve(root, '.data') : dirname(databasePath), 'question-images');
+  const dataDirectory = databasePath === ':memory:' ? resolve(root, '.data') : dirname(databasePath);
+  const uploadDirectory = resolve(dataDirectory, 'question-images');
+  const narrationDirectory = resolve(dataDirectory, 'question-audio');
   const files = new Map(Array.from(staticFiles, ([route, [file, type]]) =>
     [route, [type, readFileSync(resolve(root, 'public', file))]]));
   const configuredOrigin = joinOrigin ? new URL(joinOrigin).origin : '';
@@ -123,7 +141,7 @@ export function createApp({
     try {
       const path = new URL(request.url, 'http://localhost').pathname;
       const credential = request.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
-      const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers|settings|images))?$/);
+      const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers|settings|images|narration))?$/);
 
       if (demo && path === '/api/demo' && (method === 'GET' || method === 'POST')) {
         if (method === 'POST') {
@@ -163,6 +181,16 @@ export function createApp({
           await writeFile(resolve(uploadDirectory, filename), bytes, { flag: 'wx' });
           return json(response, 201, { image: uploadPrefix + filename });
         }
+        if (action === 'narration' && method === 'POST') {
+          game.requireHost(game.room(code), credential);
+          const bytes = await readBody(request, 8 * 1024 * 1024, '題目錄音須在 8 MB 以內。');
+          const ext = narrationExtension(bytes);
+          if (!ext) throw new GameError(415, '請上傳 MP3、WAV 或 M4A 錄音。');
+          const filename = randomUUID() + '.' + ext;
+          await mkdir(narrationDirectory, { recursive: true });
+          await writeFile(resolve(narrationDirectory, filename), bytes, { flag: 'wx' });
+          return json(response, 201, { narration: narrationPrefix + filename });
+        }
         if (method === 'POST' && ['players', 'start', 'answers'].includes(action)) {
           const body = await jsonBody(request);
           const receivedAt = now();
@@ -193,6 +221,9 @@ export function createApp({
       }
       if ((method === 'GET' || method === 'HEAD') && path.startsWith(imagePrefix)) {
         return await serveImage(path, method, response, uploadDirectory);
+      }
+      if ((method === 'GET' || method === 'HEAD') && path.startsWith(narrationPrefix)) {
+        return await serveNarration(path, method, response, narrationDirectory);
       }
 
       return json(response, 404, { error: '找不到這個頁面。' });

@@ -111,3 +111,48 @@ test('upgrades legacy rooms and serves authorized uploaded images', async (t) =>
   assert.equal(served.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await served.arrayBuffer()), image);
 });
+
+test('stores and serves host recordings and exposes playback metadata only to the projection', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'quiz-narration-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let now = 100_000;
+  const { call, origin } = await startApp(t, { databasePath: join(directory, 'quiz.sqlite'), now: () => now });
+  const { data: host } = await call('/api/rooms', { method: 'POST', body: {} });
+  const path = '/api/rooms/' + host.code;
+  const { data: player } = await call(path + '/players', { method: 'POST', body: {name: '試聽者', department: '測試部'} });
+  const recording = Buffer.alloc(364);
+  recording.write('RIFF', 0);
+  recording.writeUInt32LE(recording.length - 8, 4);
+  recording.write('WAVEfmt ', 8);
+  recording.writeUInt32LE(16, 16);
+  recording.writeUInt16LE(1, 20);
+  recording.writeUInt16LE(1, 22);
+  recording.writeUInt32LE(8000, 24);
+  recording.writeUInt32LE(16000, 28);
+  recording.writeUInt16LE(2, 32);
+  recording.writeUInt16LE(16, 34);
+  recording.write('data', 36);
+  recording.writeUInt32LE(recording.length - 44, 40);
+  const upload = (body, token) => call(path + '/narration', { body, token, method: 'POST', contentType: 'audio/wav' });
+  assert.equal((await upload(recording, player.token)).status, 403);
+  assert.equal((await upload(Buffer.from('not audio'), host.hostToken)).status, 415);
+  const result = await upload(recording, host.hostToken);
+  assert.equal(result.status, 201);
+  const { narration } = result.data;
+  assert.match(narration, /^\/audio\/uploads\/[0-9a-f-]+\.wav$/);
+  const asset = await fetch(origin + narration);
+  assert.equal(asset.headers.get('content-type'), 'audio/wav');
+  assert.deepEqual(Buffer.from(await asset.arrayBuffer()), recording);
+
+  const admin = { token: host.hostToken };
+  const { data: { settings } } = await call(path + '/settings', admin);
+  settings.questions[0].narration = 'https://example.com/voice.wav';
+  const save = () => call(path + '/settings', { ...admin, method: 'PUT', body: settings });
+  assert.equal((await save()).status, 400);
+  settings.questions[0].narration = narration;
+  assert.equal((await save()).data.settings.questions[0].narration, narration);
+  const { data: { startAt } } = await call(path + '/start', { ...admin, method: 'POST', body: {} });
+  now = startAt + 100;
+  assert.equal((await call(path, admin)).data.question.narration, narration);
+  assert.equal((await call(path, { token: player.token })).data.question.narration, undefined);
+});
