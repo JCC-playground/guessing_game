@@ -20,6 +20,33 @@ const mediaSchema = [
   )`,
 ];
 
+function groupWrites(client) {
+  const pending = [];
+  let scheduled = false;
+
+  async function flush() {
+    while (pending.length) {
+      const batch = pending.splice(0, 64);
+      try {
+        const results = await client.batch(batch.map(item => item.statement), 'write');
+        for (const [index, result] of results.entries()) batch[index].resolve({ changes: result.rowsAffected });
+      } catch (error) {
+        for (const item of batch) item.reject(error);
+      }
+    }
+    scheduled = false;
+  }
+
+  return (sql, args) => new Promise((resolve, reject) => {
+    pending.push({ statement: { sql, args }, resolve, reject });
+    if (!scheduled) {
+      scheduled = true;
+      // One durable transaction can complete a burst of independent player submissions.
+      setTimeout(flush, 15);
+    }
+  });
+}
+
 function mediaStore(client) {
   const findAsset = sql => async (...args) => (await client.execute({ sql, args })).rows[0];
   const byId = findAsset('SELECT * FROM media_assets WHERE id = ?');
@@ -106,6 +133,7 @@ export function hostedStorage({
   client,
 } = {}) {
   const database = client ?? (url && authToken ? createClient({ url: url.replace(/^libsql:/, 'https:'), authToken }) : null);
+  const write = groupWrites(database);
   let ready;
   const game = async () => {
     if (!database) throw new GameError(503, '雲端資料庫尚未設定。');
@@ -118,6 +146,7 @@ export function hostedStorage({
           run: async (...args) => ({ changes: (await execute(...args)).rowsAffected }),
         };
       },
+      prepareWrite: sql => ({ run: (...args) => write(sql, args) }),
     }, now)).catch(error => {
       ready = undefined;
       throw error;

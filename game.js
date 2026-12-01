@@ -112,11 +112,12 @@ export function openGame(path, now, questionBank = questions) {
 }
 
 export function createGame(db, now, questionBank = questions) {
+  const prepareWrite = sql => db.prepareWrite?.(sql) ?? db.prepare(sql);
   const findRoom = db.prepare('SELECT * FROM rooms WHERE code = ?');
   const insertRoom = db.prepare('INSERT OR IGNORE INTO rooms (code, host_token, deck, settings) VALUES (?, ?, ?, ?)');
   const updateSettings = db.prepare('UPDATE rooms SET settings = ? WHERE code = ?');
   const findPlayer = db.prepare('SELECT id, name, department FROM players WHERE room = ? AND token = ?');
-  const insertPlayer = db.prepare(`
+  const insertPlayer = prepareWrite(`
     INSERT OR IGNORE INTO players (room, token, name, department)
     SELECT code, ?, ?, ? FROM rooms WHERE code = ? AND start_at IS NULL
   `);
@@ -133,7 +134,7 @@ export function createGame(db, now, questionBank = questions) {
   `);
   const startRoom = db.prepare('UPDATE rooms SET start_at = ?, deck = ?, question_seconds = ? WHERE code = ? AND start_at IS NULL');
   const findAnswer = db.prepare('SELECT choice, elapsed AS elapsedMs FROM answers WHERE player = ? AND question = ?');
-  const insertAnswer = db.prepare('INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, ?)');
+  const insertAnswer = prepareWrite('INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, ?)');
   const findAnswerStatus = db.prepare(`
     SELECT players.id, name, department, answers.question IS NOT NULL AS answered, answers.correct
     FROM players LEFT JOIN answers ON player = players.id AND question = ?
