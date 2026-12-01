@@ -71,27 +71,27 @@ export class GameError extends Error {
   }
 }
 
-export function openGame(path, now, questionBank = questions) {
-  validateQuestionBank(questionBank);
-  const db = new DatabaseSync(path);
-  db.exec(`
-    PRAGMA foreign_keys = ON;
-    PRAGMA journal_mode = WAL;
-    PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS rooms (
+export const gameSchema = [
+  `CREATE TABLE IF NOT EXISTS rooms (
       code TEXT PRIMARY KEY, host_token TEXT NOT NULL, start_at INTEGER, deck TEXT NOT NULL,
       settings TEXT, question_seconds INTEGER NOT NULL DEFAULT 10
-    );
-    CREATE TABLE IF NOT EXISTS players (
+    )`,
+  `CREATE TABLE IF NOT EXISTS players (
       id INTEGER PRIMARY KEY, room TEXT NOT NULL REFERENCES rooms(code),
       token TEXT NOT NULL, name TEXT NOT NULL, department TEXT NOT NULL, UNIQUE(room, token)
-    );
-    CREATE TABLE IF NOT EXISTS answers (
+    )`,
+  `CREATE TABLE IF NOT EXISTS answers (
       player INTEGER NOT NULL REFERENCES players(id), question INTEGER NOT NULL,
       choice INTEGER NOT NULL, elapsed INTEGER NOT NULL, correct INTEGER NOT NULL,
       PRIMARY KEY (player, question)
-    );
-  `);
+    )`,
+];
+
+export function openGame(path, now, questionBank = questions) {
+  validateQuestionBank(questionBank);
+  const db = new DatabaseSync(path);
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+  db.exec(gameSchema.join(';'));
 
   // Existing rooms retain their saved order and ten-second clock after upgrading.
   db.exec('BEGIN IMMEDIATE');
@@ -108,6 +108,10 @@ export function openGame(path, now, questionBank = questions) {
     throw error;
   }
 
+  return createGame(db, now, questionBank);
+}
+
+export function createGame(db, now, questionBank = questions) {
   const findRoom = db.prepare('SELECT * FROM rooms WHERE code = ?');
   const insertRoom = db.prepare('INSERT OR IGNORE INTO rooms (code, host_token, deck, settings) VALUES (?, ?, ?, ?)');
   const updateSettings = db.prepare('UPDATE rooms SET settings = ? WHERE code = ?');
@@ -117,7 +121,16 @@ export function openGame(path, now, questionBank = questions) {
     SELECT code, ?, ?, ? FROM rooms WHERE code = ? AND start_at IS NULL
   `);
   const findPlayers = db.prepare('SELECT id, name, department FROM players WHERE room = ? ORDER BY id');
-  const countPlayers = db.prepare('SELECT COUNT(*) AS count FROM players WHERE room = ?');
+  const findRoomState = db.prepare(`
+    SELECT rooms.*, (SELECT COUNT(*) FROM players WHERE room = rooms.code) AS playerCount,
+      players.id AS playerId, players.name, players.department,
+      answers.choice, answers.elapsed AS elapsedMs
+    FROM rooms
+    LEFT JOIN players ON players.room = rooms.code AND players.token = ? AND ? <> rooms.host_token
+    LEFT JOIN answers ON answers.player = players.id
+      AND answers.question = CAST((? - rooms.start_at) / (rooms.question_seconds * 1000) AS INTEGER)
+    WHERE rooms.code = ?
+  `);
   const startRoom = db.prepare('UPDATE rooms SET start_at = ?, deck = ?, question_seconds = ? WHERE code = ? AND start_at IS NULL');
   const findAnswer = db.prepare('SELECT choice, elapsed AS elapsedMs FROM answers WHERE player = ? AND question = ?');
   const insertAnswer = db.prepare('INSERT OR IGNORE INTO answers VALUES (?, ?, ?, ?, ?)');
@@ -137,10 +150,13 @@ export function openGame(path, now, questionBank = questions) {
   `);
   const deckJson = JSON.stringify(questionBank);
 
-  function room(code) {
-    const result = findRoom.get(code);
+  function requireRoom(result) {
     if (!result) throw new GameError(404, '找不到這個房間，請確認房號或重新掃碼。');
     return result;
+  }
+
+  async function room(code) {
+    return requireRoom(await findRoom.get(code));
   }
 
   function phase(game, time, total) {
@@ -154,21 +170,23 @@ export function openGame(path, now, questionBank = questions) {
     return { phase: 'question', index, questionStart, deadline: questionStart + questionMs };
   }
 
-  function state(game, credential, { showCorrectness = false } = {}) {
+  async function state(code, credential, { showCorrectness = false } = {}) {
     const serverNow = now();
+    const lookupToken = credential ?? null;
+    const game = requireRoom(await findRoomState.get(lookupToken, lookupToken, serverNow, code));
     const settings = game.start_at === null ? readSettings(game) : null;
     const deck = settings ? settings.questions.filter(question => question.enabled) : JSON.parse(game.deck);
     const total = settings?.limit ?? deck.length;
     const { index, ...timing } = phase(game, serverNow, total);
     const isHost = credential === game.host_token;
-    const player = credential && !isHost ? findPlayer.get(game.code, credential) : null;
+    const player = game.playerId !== null ? { id: game.playerId, name: game.name, department: game.department } : null;
     const result = {
       code: game.code, serverNow, total, seconds: settings?.seconds ?? game.question_seconds,
-      playerCount: countPlayers.get(game.code).count, ...timing,
+      playerCount: game.playerCount, ...timing,
     };
     if (player) result.me = { name: player.name, department: player.department };
     if (['lobby', 'starting'].includes(timing.phase)) {
-      if (isHost) result.players = findPlayers.all(game.code);
+      if (isHost) result.players = await findPlayers.all(game.code);
       if (isHost || player) {
         const available = settings?.shuffle ? deck : deck.slice(0, total);
         const images = new Set(available.flatMap(question => question.options.map(option => option.image).filter(Boolean)));
@@ -185,17 +203,17 @@ export function openGame(path, now, questionBank = questions) {
       if (isHost) {
         if (narration) result.question.narration = narration;
         if (deck[index + 1]?.narration) result.narrationAssets = [deck[index + 1].narration];
-        result.players = findAnswerStatus.all(index, game.code).map(({ answered, correct, ...player }) => ({
+        result.players = (await findAnswerStatus.all(index, game.code)).map(({ answered, correct, ...player }) => ({
           ...player, answered: Boolean(answered),
           ...(showCorrectness && answered ? { correct: Boolean(correct) } : {}),
         }));
         result.answerCount = result.players.filter(player => player.answered).length;
       }
-      if (player) result.myAnswer = findAnswer.get(player.id, index) ?? null;
+      if (player) result.myAnswer = game.choice === null ? null : { choice: game.choice, elapsedMs: game.elapsedMs };
     }
     if (timing.phase === 'finished' && (isHost || player)) {
       let previous;
-      result.leaderboard = standings.all(game.code).map(({ id, ...entry }, position) => {
+      result.leaderboard = (await standings.all(game.code)).map(({ id, ...entry }, position) => {
         const tied = previous?.score === entry.score && previous.correctTime === entry.correctTime;
         const row = { ...entry, rank: tied ? previous.rank : position + 1 };
         previous = row;
@@ -211,27 +229,27 @@ export function openGame(path, now, questionBank = questions) {
     return { settings: readSettings(game), appliesToNextGame: game.start_at !== null };
   }
 
-  function saveSettings(game, credential, body) {
+  async function saveSettings(game, credential, body) {
     requireHost(game, credential);
     const settings = validateSettings(body);
-    updateSettings.run(JSON.stringify(settings), game.code);
-    return getSettings(room(game.code), credential);
+    await updateSettings.run(JSON.stringify(settings), game.code);
+    return getSettings(await room(game.code), credential);
   }
 
-  function create({ copyFrom } = {}, credential) {
+  async function create({ copyFrom } = {}, credential) {
     if (copyFrom !== undefined && (typeof copyFrom !== 'string' || !/^[A-Z2-9]{6}$/.test(copyFrom))) {
       throw new GameError(400, '無法辨識要沿用設定的房號。');
     }
-    const settings = copyFrom ? getSettings(room(copyFrom), credential).settings : defaultSettings(questionBank);
+    const settings = copyFrom ? getSettings(await room(copyFrom), credential).settings : defaultSettings(questionBank);
     const hostToken = token();
     for (let attempt = 0; attempt < 8; attempt++) {
       const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
-      if (insertRoom.run(code, hostToken, deckJson, JSON.stringify(settings)).changes) return { code, hostToken };
+      if ((await insertRoom.run(code, hostToken, deckJson, JSON.stringify(settings))).changes) return { code, hostToken };
     }
     throw new GameError(503, '目前無法建立房間，請再試一次。');
   }
 
-  function register(game, body) {
+  async function register(game, body) {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const department = typeof body.department === 'string' ? body.department.trim() : '';
     if (!name || !department || name.length > 32 || department.length > 32) {
@@ -240,15 +258,14 @@ export function openGame(path, now, questionBank = questions) {
     const playerToken = typeof body.registrationKey === 'string' && /^[a-f0-9]{48}$/.test(body.registrationKey)
       ? body.registrationKey
       : token();
-    if (findPlayer.get(game.code, playerToken)) return { token: playerToken };
-    if (!insertPlayer.run(playerToken, name, department, game.code).changes) {
-      if (findPlayer.get(game.code, playerToken)) return { token: playerToken };
+    if (!(await insertPlayer.run(playerToken, name, department, game.code)).changes) {
+      if (await findPlayer.get(game.code, playerToken)) return { token: playerToken };
       throw new GameError(409, '本場報名已截止，請向主持人索取新場次的 QR Code。');
     }
     return { token: playerToken };
   }
 
-  function start(game, credential) {
+  async function start(game, credential) {
     requireHost(game, credential);
     if (game.start_at === null) {
       const settings = readSettings(game);
@@ -259,13 +276,13 @@ export function openGame(path, now, questionBank = questions) {
           [deck[position], deck[swap]] = [deck[swap], deck[position]];
         }
       }
-      startRoom.run(now() + readyMs, JSON.stringify(deck.slice(0, settings.limit ?? deck.length)), settings.seconds, game.code);
+      await startRoom.run(now() + readyMs, JSON.stringify(deck.slice(0, settings.limit ?? deck.length)), settings.seconds, game.code);
     }
-    return state(room(game.code), credential);
+    return state(game.code, credential);
   }
 
-  function answer(game, credential, body, receivedAt) {
-    const player = credential && findPlayer.get(game.code, credential);
+  async function answer(game, credential, body, receivedAt) {
+    const player = credential && await findPlayer.get(game.code, credential);
     if (!player) throw new GameError(401, '請先登記部門和姓名。');
     const { questionIndex, choice } = body;
     if (!Number.isInteger(questionIndex) || !Number.isInteger(choice) || choice < 0 || choice > 3) {
@@ -274,16 +291,16 @@ export function openGame(path, now, questionBank = questions) {
 
     const deck = JSON.parse(game.deck);
     const current = phase(game, receivedAt, deck.length);
-    const previous = findAnswer.get(player.id, questionIndex);
-    if (previous?.choice === choice) return previous;
-    if (previous) throw new GameError(409, '這題已送出答案。');
     if (current.phase !== 'question' || questionIndex !== current.index) {
+      const previous = await findAnswer.get(player.id, questionIndex);
+      if (previous?.choice === choice) return previous;
+      if (previous) throw new GameError(409, '這題已送出答案。');
       throw new GameError(409, '這題的作答時間已截止或尚未開始。');
     }
     const elapsedMs = receivedAt - current.questionStart;
     const correct = Number(choice === deck[current.index].answer);
-    insertAnswer.run(player.id, current.index, choice, elapsedMs, correct);
-    const saved = findAnswer.get(player.id, current.index);
+    if ((await insertAnswer.run(player.id, current.index, choice, elapsedMs, correct)).changes) return { choice, elapsedMs };
+    const saved = await findAnswer.get(player.id, current.index);
     if (saved.choice !== choice) throw new GameError(409, '這題已送出答案。');
     return saved;
   }

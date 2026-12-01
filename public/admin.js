@@ -14,6 +14,7 @@ let room;
 let draft;
 let selected = 0;
 let appliesToNextGame;
+let narrationPartBytes;
 let revision = 0;
 let savedRevision = 0;
 let saving = false;
@@ -58,6 +59,19 @@ async function request(path, { method = 'GET', body, file } = {}) {
 
 function settingsPath(action = 'settings') {
   return '/api/rooms/' + room.code + '/' + action;
+}
+
+async function uploadRecording(file) {
+  const path = settingsPath('narration');
+  if (!narrationPartBytes || file.size <= narrationPartBytes) return request(path, { method: 'POST', file });
+  const upload = crypto.randomUUID();
+  let result;
+  for (let offset = 0; offset < file.size; offset += narrationPartBytes) {
+    const part = offset / narrationPartBytes;
+    const params = new URLSearchParams({ upload, part, size: file.size });
+    result = await request(path + '?' + params, { method: 'POST', file: file.slice(offset, offset + narrationPartBytes, file.type) });
+  }
+  return result;
 }
 
 async function newRoom() {
@@ -278,7 +292,8 @@ async function uploadMedia(event) {
   input.disabled = true;
   updateSaveState();
   try {
-    const uploaded = await request(settingsPath(isRecording ? 'narration' : 'images'), { method: 'POST', file });
+    const uploaded = isRecording ? await uploadRecording(file)
+      : await request(settingsPath('images'), { method: 'POST', file });
     if (isRecording) {
       question.narration = uploaded.narration;
       if (draft.questions[selected] === question) {
@@ -406,6 +421,7 @@ async function load() {
       data = await request(settingsPath());
     }
     draft = fromSettings(data.settings);
+    narrationPartBytes = data.narrationPartBytes;
     appliesToNextGame = data.appliesToNextGame;
     byId('admin-room').textContent = '房號 ' + room.code;
     byId('admin-room').hidden = false;

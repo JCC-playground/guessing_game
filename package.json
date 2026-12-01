@@ -13,6 +13,7 @@
     "test:demo": "node scripts/demo-quiz.js"
   },
   "dependencies": {
+    "@libsql/client": "0.18.0",
     "qrcode": "1.5.4"
   }
 }

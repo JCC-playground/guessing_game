@@ -22,7 +22,6 @@ const staticFiles = new Map([
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
 ]);
 const publicRoot = resolve(root, 'public');
-const imageRoot = realpathSync(resolve(publicRoot, 'images')) + sep;
 
 function localOrigin(port) {
   const interfaces = networkInterfaces();
@@ -78,7 +77,7 @@ async function serveImage(path, method, response, uploadDirectory) {
   if (!type) return notFound();
   try {
     let file;
-    let directory = imageRoot;
+    let directory = realpathSync(resolve(publicRoot, 'images')) + sep;
     if (decoded.startsWith(uploadPrefix)) {
       const name = decoded.slice(uploadPrefix.length);
       if (!/^[0-9a-f-]{36}\.[a-z]+$/.test(name)) return notFound();
@@ -110,38 +109,41 @@ async function serveNarration(path, method, response, directory) {
   }
 }
 
-export function createApp({
+export function createHandler({
   databasePath = resolve(root, '.data', 'quiz.sqlite'),
   joinOrigin = process.env.PUBLIC_URL,
   now = Date.now,
   questionBank,
   demo,
+  hosted,
 } = {}) {
-  if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
-  const game = openGame(databasePath, now, questionBank);
+  if (!hosted && databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
+  const localGame = hosted ? null : openGame(databasePath, now, questionBank);
   const dataDirectory = databasePath === ':memory:' ? resolve(root, '.data') : dirname(databasePath);
   const uploadDirectory = resolve(dataDirectory, 'question-images');
   const narrationDirectory = resolve(dataDirectory, 'question-audio');
-  const files = new Map(Array.from(staticFiles, ([route, [file, type]]) =>
+  const files = new Map(Array.from(hosted ? [] : staticFiles, ([route, [file, type]]) =>
     [route, [type, readFileSync(resolve(root, 'public', file))]]));
   const configuredOrigin = joinOrigin ? new URL(joinOrigin).origin : '';
   if (demo) files.set('/demo', files.get('/'));
 
   function joinLink(request, code) {
-    const address = new URL(request.url, 'http://' + request.headers.host);
+    const scheme = hosted ? 'https://' : 'http://';
+    const address = new URL(request.url, scheme + request.headers.host);
     const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(address.hostname);
-    const origin = configuredOrigin || (loopback ? localOrigin(server.address().port) : address.origin);
+    const origin = configuredOrigin || (loopback && !hosted ? localOrigin(Number(address.port)) : address.origin);
     return new URL('/play?room=' + code, origin).href;
   }
 
-  const server = createServer(async (request, response) => {
+  const handler = async (request, response) => {
     const { method } = request;
     response.setHeader('X-Content-Type-Options', 'nosniff');
     response.setHeader('Referrer-Policy', 'no-referrer');
     try {
-      const path = new URL(request.url, 'http://localhost').pathname;
+      const { pathname: path, searchParams } = new URL(request.url, 'http://localhost');
       const credential = request.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers|settings|images|narration))?$/);
+      const game = localGame ?? await hosted.game();
 
       if (demo && path === '/api/demo' && (method === 'GET' || method === 'POST')) {
         if (method === 'POST') {
@@ -150,42 +152,55 @@ export function createApp({
         }
         const { status, code, hostToken, error } = demo.state();
         const state = code && status !== 'failed'
-          ? game.state(game.room(code), hostToken, { showCorrectness: true })
+          ? await game.state(code, hostToken, { showCorrectness: true })
           : { phase: 'demo', serverNow: now() };
         return json(response, 200, { ...state, demo: { status, target: demo.playerCount, error } });
       }
 
       if (method === 'POST' && path === '/api/rooms') {
         const body = await jsonBody(request);
-        const room = game.create(body, credential);
+        const room = await game.create(body, credential);
         return json(response, 201, { ...room, joinUrl: joinLink(request, room.code) });
       }
 
       if (match) {
         const [, code, action] = match;
         if (action === 'settings' && method === 'GET') {
-          return json(response, 200, game.getSettings(game.room(code), credential));
+          const settings = game.getSettings(await game.room(code), credential);
+          return json(response, 200, hosted ? { ...settings, narrationPartBytes: hosted.media.partBytes } : settings);
         }
         if (action === 'settings' && method === 'PUT') {
-          game.requireHost(game.room(code), credential);
+          game.requireHost(await game.room(code), credential);
           const body = await jsonBody(request, 256 * 1024);
-          return json(response, 200, game.saveSettings(game.room(code), credential, body));
+          return json(response, 200, await game.saveSettings(await game.room(code), credential, body));
         }
         if (action === 'images' && method === 'POST') {
-          game.requireHost(game.room(code), credential);
+          game.requireHost(await game.room(code), credential);
           const bytes = await readBody(request, 2 * 1024 * 1024, '圖片須在 2 MB 以內。');
           const ext = imageExtension(bytes);
           if (!ext) throw new GameError(415, '請上傳 JPG、PNG、WebP、GIF 或 AVIF 圖片。');
+          if (hosted) {
+            const image = await hosted.media.save(code, uploadPrefix, ext, bytes);
+            return json(response, 201, { image });
+          }
           const filename = randomUUID() + '.' + ext;
           await mkdir(uploadDirectory, { recursive: true });
           await writeFile(resolve(uploadDirectory, filename), bytes, { flag: 'wx' });
           return json(response, 201, { image: uploadPrefix + filename });
         }
         if (action === 'narration' && method === 'POST') {
-          game.requireHost(game.room(code), credential);
-          const bytes = await readBody(request, 8 * 1024 * 1024, '題目錄音須在 8 MB 以內。');
+          game.requireHost(await game.room(code), credential);
+          const bytes = await readBody(request, hosted?.media.partBytes ?? 8 * 1024 * 1024, '題目錄音須在 8 MB 以內。');
+          if (hosted && searchParams.has('upload')) {
+            const narration = await hosted.media.saveNarrationPart(code, searchParams, bytes);
+            return json(response, narration ? 201 : 202, narration ? { narration } : {});
+          }
           const ext = narrationExtension(bytes);
           if (!ext) throw new GameError(415, '請上傳 MP3、WAV 或 M4A 錄音。');
+          if (hosted) {
+            const narration = await hosted.media.save(code, narrationPrefix, ext, bytes);
+            return json(response, 201, { narration });
+          }
           const filename = randomUUID() + '.' + ext;
           await mkdir(narrationDirectory, { recursive: true });
           await writeFile(resolve(narrationDirectory, filename), bytes, { flag: 'wx' });
@@ -194,21 +209,27 @@ export function createApp({
         if (method === 'POST' && ['players', 'start', 'answers'].includes(action)) {
           const body = await jsonBody(request);
           const receivedAt = now();
-          const room = game.room(code);
-          if (action === 'players') return json(response, 201, game.register(room, body));
-          if (action === 'start') return json(response, 200, game.start(room, credential));
-          return json(response, 200, game.answer(room, credential, body, receivedAt));
+          const room = await game.room(code);
+          if (action === 'players') return json(response, 201, await game.register(room, body));
+          if (action === 'start') return json(response, 200, await game.start(room, credential));
+          return json(response, 200, await game.answer(room, credential, body, receivedAt));
         }
         if (method === 'GET') {
-          const room = game.room(code);
           if (action === 'qr') {
+            await game.room(code);
             const png = await QRCode.toBuffer(joinLink(request, code), { errorCorrectionLevel: 'M', margin: 4, width: 384 });
             return reply(response, 200, 'image/png', png);
           }
           if (!action) {
-            return json(response, 200, { ...game.state(room, credential), joinUrl: joinLink(request, code) });
+            return json(response, 200, { ...await game.state(code, credential), joinUrl: joinLink(request, code) });
           }
         }
+      }
+
+      if (hosted && (method === 'GET' || method === 'HEAD')) {
+        const mediaPath = path.replace(/^\/api\/media\/(images|audio)\//, '/$1/uploads/');
+        const type = mediaPath.startsWith(uploadPrefix) ? imageContentType(mediaPath) : narrationContentType(mediaPath);
+        if (type) return await hosted.media.serve(mediaPath, type, method, response);
       }
 
       if ((method === 'GET' || method === 'HEAD') && files.has(path)) {
@@ -219,10 +240,10 @@ export function createApp({
         }
         return reply(response, 200, type, method === 'HEAD' ? undefined : body);
       }
-      if ((method === 'GET' || method === 'HEAD') && path.startsWith(imagePrefix)) {
+      if (!hosted && (method === 'GET' || method === 'HEAD') && path.startsWith(imagePrefix)) {
         return await serveImage(path, method, response, uploadDirectory);
       }
-      if ((method === 'GET' || method === 'HEAD') && path.startsWith(narrationPrefix)) {
+      if (!hosted && (method === 'GET' || method === 'HEAD') && path.startsWith(narrationPrefix)) {
         return await serveNarration(path, method, response, narrationDirectory);
       }
 
@@ -230,10 +251,17 @@ export function createApp({
     } catch (error) {
       if (error instanceof GameError) return json(response, error.status, { error: error.message });
       console.error(error);
+      if (response.headersSent) return response.destroy();
       return json(response, 500, { error: '伺服器暫時無法回應，請再試一次。' });
     }
-  });
-  server.on('close', game.close);
+  };
+  return { handler, close: () => localGame?.close() };
+}
+
+export function createApp(options) {
+  const { handler, close } = createHandler(options);
+  const server = createServer(handler);
+  server.on('close', close);
   return server;
 }
 

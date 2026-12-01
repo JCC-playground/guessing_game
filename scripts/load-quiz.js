@@ -34,7 +34,7 @@ function verifyDatabase(path, code) {
 }
 
 function printMetrics(durations) {
-  console.log('HTTP 延遲（毫秒），含本機用戶端排隊與回應讀取');
+  console.log('HTTP 延遲（毫秒），含用戶端排隊與回應讀取');
   console.table(Object.fromEntries(Object.entries(durations).map(([step, measurements]) => {
     const sorted = measurements.toSorted((left, right) => left - right);
     const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
@@ -42,30 +42,42 @@ function printMetrics(durations) {
   })));
 }
 
-const directory = await mkdtemp(join(tmpdir(), 'quiz-load-'));
-const database = join(directory, 'quiz.sqlite');
-const server = spawn(process.execPath, ['--input-type=module', '--eval', serve, database], {
-  cwd: fileURLToPath(new URL('..', import.meta.url)),
-  stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-});
-const exited = once(server, 'exit');
-try {
-  const [port] = await Promise.race([
-    once(server, 'message', { signal: AbortSignal.timeout(timeoutMs) }),
-    exited.then(([code, signal]) => { throw new Error(`伺服器提前結束（${code ?? signal}）`); }),
-  ]);
-  const { code, durations } = await Promise.race([
-    simulateQuiz({ origin: 'http://127.0.0.1:' + port }),
-    exited.then(([code, signal]) => { throw new Error(`壓測期間伺服器提前結束（${code ?? signal}）`); }),
-  ]);
-  verifyDatabase(database, code);
-  printMetrics(durations);
-  console.log('通過。伺服器持續運行、SQLite 共收錄 2,000 份答案，200 位玩家的排名與個人成績均正確。');
-} finally {
+async function testLocal() {
+  const directory = await mkdtemp(join(tmpdir(), 'quiz-load-'));
+  const database = join(directory, 'quiz.sqlite');
+  const server = spawn(process.execPath, ['--input-type=module', '--eval', serve, database], {
+    cwd: fileURLToPath(new URL('..', import.meta.url)),
+    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
+  });
+  const exited = once(server, 'exit');
   try {
-    if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM');
-    await exited;
+    const [port] = await Promise.race([
+      once(server, 'message', { signal: AbortSignal.timeout(timeoutMs) }),
+      exited.then(([code, signal]) => { throw new Error(`伺服器提前結束（${code ?? signal}）`); }),
+    ]);
+    const { code, durations } = await Promise.race([
+      simulateQuiz({ origin: 'http://127.0.0.1:' + port }),
+      exited.then(([code, signal]) => { throw new Error(`壓測期間伺服器提前結束（${code ?? signal}）`); }),
+    ]);
+    verifyDatabase(database, code);
+    printMetrics(durations);
+    console.log('通過。伺服器持續運行、SQLite 共收錄 2,000 份答案，200 位玩家的排名與個人成績均正確。');
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    try {
+      if (server.exitCode === null && server.signalCode === null) server.kill('SIGTERM');
+      await exited;
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   }
+}
+
+const [testUrl] = process.argv.slice(2);
+if (testUrl) {
+  const origin = new URL(testUrl).origin;
+  const { durations } = await simulateQuiz({ origin });
+  printMetrics(durations);
+  console.log('通過。共收錄 2,000 份答案，200 位玩家的排名與個人成績均正確。');
+} else {
+  await testLocal();
 }
