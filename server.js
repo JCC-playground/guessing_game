@@ -227,9 +227,8 @@ export function createHandler({
       }
 
       if (hosted && (method === 'GET' || method === 'HEAD')) {
-        const mediaPath = path.replace(/^\/api\/media\/(images|audio)\//, '/$1/uploads/');
-        const type = mediaPath.startsWith(uploadPrefix) ? imageContentType(mediaPath) : narrationContentType(mediaPath);
-        if (type) return await hosted.media.serve(mediaPath, type, method, response);
+        const type = path.startsWith(uploadPrefix) ? imageContentType(path) : narrationContentType(path);
+        if (type) return await hosted.media.serve(path, type, method, response);
       }
 
       if ((method === 'GET' || method === 'HEAD') && files.has(path)) {

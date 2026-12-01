@@ -16,7 +16,9 @@
   "rewrites": [
     { "source": "/play", "destination": "/index.html" },
     { "source": "/admin", "destination": "/admin.html" },
-    { "source": "/images/uploads/:filename", "destination": "/api/media/images/:filename" },
-    { "source": "/audio/uploads/:filename", "destination": "/api/media/audio/:filename" }
+    { "source": "/api/rooms", "destination": "/api/quiz?__quiz_path=/api/rooms" },
+    { "source": "/api/rooms/:path*", "destination": "/api/quiz?__quiz_path=/api/rooms/:path*" },
+    { "source": "/images/uploads/:filename", "destination": "/api/quiz?__quiz_path=/images/uploads/:filename" },
+    { "source": "/audio/uploads/:filename", "destination": "/api/quiz?__quiz_path=/audio/uploads/:filename" }
   ]
 }
