@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomInt } from 'node:crypto';
-import * as http from 'node:http';
-import * as https from 'node:https';
+import { Agent, request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { questions } from '../questions.js';
 
@@ -10,7 +9,6 @@ export const timeoutMs = 5000;
 const pollMs = 425;
 
 export async function simulateQuiz({ origin, staged = false, onRoom = () => {} }) {
-  const { Agent, request } = new URL(origin).protocol === 'https:' ? https : http;
   const clientAgent = () => new Agent({ keepAlive: true, maxSockets: 1 });
   const clients = Array.from({ length: playerCount }, (_, index) => ({
     agent: clientAgent(),

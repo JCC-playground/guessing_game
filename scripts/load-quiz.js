@@ -11,8 +11,23 @@ import { questions } from '../questions.js';
 import { playerCount, simulateQuiz, timeoutMs } from './quiz-simulation.js';
 
 const serve = `
-  import { createApp } from './server.js';
-  const app = createApp({ databasePath: process.argv[1], joinOrigin: 'http://127.0.0.1' });
+  import { createServer } from 'node:http';
+  import { createClient } from '@libsql/client';
+  import { createApp, createHandler } from './server.js';
+  import { hostedStorage } from './hosted-storage.js';
+  const [, databasePath, mode] = process.argv;
+  const joinOrigin = 'http://127.0.0.1';
+  const local = createHandler({ databasePath: ':memory:', joinOrigin });
+  const clients = mode === '--hosted' ? Array.from({ length: 2 }, () => createClient({ url: 'file:' + databasePath })) : [];
+  const handlers = clients.map(client => createHandler({ joinOrigin, hosted: hostedStorage({ client }) }).handler);
+  let next = 0;
+  const app = handlers.length ? createServer((req, res) => {
+    return req.url.startsWith('/api/') ? handlers[next++ % handlers.length](req, res) : local.handler(req, res);
+  }) : createApp({ databasePath, joinOrigin });
+  app.on('close', () => {
+    local.close();
+    for (const client of clients) client.close();
+  });
   app.listen(0, '127.0.0.1', () => process.send(app.address().port));
   process.on('SIGTERM', () => app.close());
 `;
@@ -42,10 +57,10 @@ function printMetrics(durations) {
   })));
 }
 
-async function testLocal() {
+async function testLocal(mode) {
   const directory = await mkdtemp(join(tmpdir(), 'quiz-load-'));
   const database = join(directory, 'quiz.sqlite');
-  const server = spawn(process.execPath, ['--input-type=module', '--eval', serve, database], {
+  const server = spawn(process.execPath, ['--input-type=module', '--eval', serve, database, mode], {
     cwd: fileURLToPath(new URL('..', import.meta.url)),
     stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
@@ -72,12 +87,6 @@ async function testLocal() {
   }
 }
 
-const [testUrl] = process.argv.slice(2);
-if (testUrl) {
-  const origin = new URL(testUrl).origin;
-  const { durations } = await simulateQuiz({ origin });
-  printMetrics(durations);
-  console.log('通過。共收錄 2,000 份答案，200 位玩家的排名與個人成績均正確。');
-} else {
-  await testLocal();
-}
+const [mode = ''] = process.argv.slice(2);
+if (mode && mode !== '--hosted') throw new Error('用法：npm run test:load [-- --hosted]');
+await testLocal(mode);
