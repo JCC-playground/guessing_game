@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#100e17">
+  <meta name="description" content="觀看 200 位虛擬玩家隨機加入、同步作答與公布排名。">
+  <title>200 人互動示範 · 秒答擂台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body data-demo="browser">
+  <header class="topbar"><div class="topbar-inner">
+    <a href="/demo" class="brand" aria-label="秒答擂台示範首頁">
+      <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="m13.7 2-9 11.5h6.2L10.3 22l9-11.5h-6.2L13.7 2Z"/></svg></span>
+      <span>秒答擂台</span>
+    </a>
+    <nav id="top-actions" aria-label="網站操作"></nav>
+  </div></header>
+  <main id="main" class="layout">
+    <section class="panel simple-panel" aria-busy="true"><p class="muted">正在載入示範…</p></section>
+  </main>
+  <footer class="layout page-footer"><span>秒答擂台<span class="footer-divider"></span>互動示範</span><span id="connection" role="status" class="connection"><i></i>載入中</span></footer>
+  <div id="announcement" aria-live="polite" class="sr-only"></div>
+  <noscript>請啟用 JavaScript 以觀看互動示範。</noscript>
+</body>
+</html>

@@ -266,6 +266,7 @@ input::placeholder { color: #a79ab5; }
 }
 @media (max-width: 370px) {
   .layout, .topbar-inner { width: calc(100% - 24px); }
+  .topbar-inner { flex-wrap: wrap; padding-block: 12px; }
   .nav-action { padding-inline: 8px; }
   .nav-action .icon { width: 16px; height: 16px; }
   .hero-content { padding-inline: 17px; }

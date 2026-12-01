@@ -9,11 +9,14 @@ import QRCode from 'qrcode';
 import { GameError, openGame } from './game.js';
 import { narrationContentType, narrationExtension, narrationPrefix } from './question-audio.js';
 import { imageContentType, imageExtension, imagePrefix, uploadPrefix } from './question-images.js';
+import { parseDemoRun } from './public/demo.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const staticFiles = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/play', ['index.html', 'text/html; charset=utf-8']],
+  ['/demo', ['demo.html', 'text/html; charset=utf-8']],
+  ['/demo.js', ['demo.js', 'text/javascript; charset=utf-8']],
   ['/admin', ['admin.html', 'text/html; charset=utf-8']],
   ['/admin.js', ['admin.js', 'text/javascript; charset=utf-8']],
   ['/narration.js', ['narration.js', 'text/javascript; charset=utf-8']],
@@ -143,6 +146,14 @@ export function createHandler({
       const { pathname: path, searchParams } = new URL(request.url, 'http://localhost');
       const credential = request.headers.authorization?.match(/^Bearer ([a-f0-9]{48})$/)?.[1];
       const match = path.match(/^\/api\/rooms\/([A-Z2-9]{6})(?:\/(qr|players|start|answers|settings|images|narration))?$/);
+      if (path === '/api/demo/qr' && method === 'GET') {
+        const run = searchParams.get('run');
+        if (!parseDemoRun(run)) throw new GameError(400, '示範連結無效，請重新開始示範。');
+        const url = new URL('/demo', joinLink(request, ''));
+        url.searchParams.set('run', run);
+        const png = await QRCode.toBuffer(url.href, { errorCorrectionLevel: 'M', margin: 4, width: 384 });
+        return reply(response, 200, 'image/png', png);
+      }
       const game = localGame ?? await hosted.game();
 
       if (demo && path === '/api/demo' && (method === 'GET' || method === 'POST')) {

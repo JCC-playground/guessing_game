@@ -27,7 +27,10 @@ const safe = (value = '') => String(value).replace(/[&<>"']/g, char => ({
 const choices = ['A', 'B', 'C', 'D'];
 const roomPattern = /^[A-Z2-9]{6}$/;
 const playerMode = location.pathname === '/play';
-const demoMode = location.pathname === '/demo';
+const demoMode = location.pathname === '/demo' || document.body.dataset.demo === 'browser';
+const browserDemo = demoMode && document.body.dataset.demo === 'browser'
+  ? (await import('./demo.js')).createBrowserDemo({ run: new URLSearchParams(location.search).get('run') })
+  : null;
 const main = el('main');
 document.body.classList.toggle('player', playerMode);
 document.body.classList.toggle('demo', demoMode);
@@ -127,7 +130,8 @@ function setConnection(status) {
   connectionState = status;
   const node = el('connection');
   node.dataset.state = status;
-  node.innerHTML = '<i></i>' + (status === 'online' ? '已連線' : '連線中斷，重新連線中');
+  const onlineLabel = browserDemo ? '瀏覽器模擬展示' : '已連線';
+  node.innerHTML = '<i></i>' + (status === 'online' ? onlineLabel : '連線中斷，重新連線中');
 }
 function announce(text) {
   el('announcement').textContent = text;
@@ -148,6 +152,14 @@ function playerUrl(room = code) {
 
 async function request(path, body) {
   const sentAt = performance.now();
+  if (browserDemo && path === '/api/demo') {
+    if (body) {
+      const url = new URL(location.href);
+      url.searchParams.set('run', browserDemo.start());
+      history.replaceState(null, '', url);
+    }
+    return { data: browserDemo.state(), sentAt };
+  }
   const response = await fetch(path, {
     method: body ? 'POST' : 'GET',
     headers: {
@@ -169,9 +181,10 @@ function displayError(error, id = 'form-error') {
 
 function header() {
   if (playerMode) return;
-  const otherAction = demoMode ? '<span class="demo-badge">模擬測試</span>'
-    : `<a class="nav-action admin-entry" href="/admin" aria-label="遊戲後台" title="遊戲後台">${icon('settings')}<span>遊戲後台</span></a>
-      <a class="nav-action" href="${playerUrl()}" target="_blank" rel="noopener">${icon('phone')}玩家入口</a>`;
+  const otherAction = demoMode ? `<span class="demo-badge">${browserDemo ? '虛擬玩家示範' : '模擬測試'}</span>`
+    : `<a class="nav-action admin-entry" href="/demo" aria-label="模擬展示" title="模擬展示">${icon('users')}<span>模擬展示</span></a>
+      <a class="nav-action admin-entry" href="/admin" aria-label="遊戲後台" title="遊戲後台">${icon('settings')}<span>遊戲後台</span></a>
+      <a class="nav-action admin-entry" href="${playerUrl()}" target="_blank" rel="noopener" aria-label="玩家入口" title="玩家入口">${icon('phone')}<span>玩家入口</span></a>`;
   el('top-actions').innerHTML = `${otherAction}
     ${document.fullscreenEnabled ? `<button type="button" id="fullscreen" class="nav-action icon-only" aria-label="全螢幕" title="全螢幕">${icon('full')}</button>` : ''}`;
   el('fullscreen')?.addEventListener('click', async () => {
@@ -196,7 +209,9 @@ function updateFullScreen() {
 document.addEventListener('fullscreenchange', updateFullScreen);
 
 function renderDemoLobby() {
-  main.innerHTML = `${pageHeading('多人連線示範', '模擬測試大廳', '觀看模擬玩家加入、同步作答與公布排名。', 'users')}
+  const description = browserDemo ? '200 位虛擬玩家會隨機加入並作答，展示倒數、答對答錯和排名。' : '觀看模擬玩家加入、同步作答與公布排名。';
+  const qrUrl = browserDemo ? game.demo.qrUrl : '/api/rooms/' + game.code + '/qr';
+  main.innerHTML = `${pageHeading('多人連線示範', browserDemo ? '200 人互動示範' : '模擬測試大廳', description, 'users')}
     <div class="lobby-grid">
       <section class="panel hero demo-hero" aria-label="啟動多人模擬">
         <img class="hero-art" src="/images/lightning.jpg" alt="" width="1152" height="768">
@@ -207,9 +222,9 @@ function renderDemoLobby() {
         </div>
       </section>
       <section class="panel demo-lobby-stats" aria-labelledby="demo-joining-title">
-        <div class="panel-heading">${panelIcon('qr')}<div><h2 id="demo-joining-title">掃碼加入</h2><p id="demo-join-hint"></p></div></div>
+        <div class="panel-heading">${panelIcon('qr')}<div><h2 id="demo-joining-title">${browserDemo ? '手機觀看示範' : '掃碼加入'}</h2><p id="demo-join-hint"></p></div></div>
         <div class="demo-join-layout">
-          ${game.code ? `<div class="demo-scan"><figure class="qr-display demo-qr"><img src="/api/rooms/${safe(game.code)}/qr" width="110" height="110" alt="房間 ${safe(game.code)} 的加入 QR Code"></figure><p class="room-code">${safe(game.code)}</p></div>` : ''}
+          ${game.code ? `<div class="demo-scan"><figure class="qr-display demo-qr"><img src="${safe(qrUrl)}" width="110" height="110" alt="${browserDemo ? '同步觀看這場示範的 QR Code' : '房間 ' + safe(game.code) + ' 的加入 QR Code'}"></figure>${browserDemo ? `<a class="copy-button" href="${safe(game.demo.shareUrl)}" target="_blank" rel="noopener">開啟同步示範</a>` : `<p class="room-code">${safe(game.code)}</p>`}</div>` : ''}
           <div class="demo-join-status">
             <div class="demo-join-count" id="demo-join-count"><strong id="demo-joined">0</strong><span> / ${game.demo.target} 位玩家</span></div>
             <progress id="demo-join-progress" max="${game.demo.target}" value="0" aria-label="模擬玩家加入進度"></progress>
@@ -231,7 +246,10 @@ function updateDemoLobby() {
   const label = running ? '模擬進行中…' : '開始 ' + target + ' 人模擬';
   if (button.textContent !== label) button.innerHTML = icon('play') + label;
   el('form-error').textContent = error ?? '';
-  el('demo-join-hint').textContent = running ? count >= target ? '即將開始第一題' : '模擬玩家正在掃碼加入' : '等待開始模擬';
+  let hint = browserDemo ? '開始後可掃碼同步觀看這場示範' : '等待開始模擬';
+  if (running) hint = browserDemo ? '虛擬玩家陸續加入，掃碼可同步觀看' : '模擬玩家正在掃碼加入';
+  if (running && count >= target) hint = '即將開始第一題';
+  el('demo-join-hint').textContent = hint;
   el('demo-joined').textContent = count;
   el('demo-join-progress').value = count;
   const players = game.players ?? [];
@@ -678,7 +696,8 @@ function applyState({ data, sentAt }) {
   if (view === 'demo') updateDemoLobby();
   if (demoMode && view === 'finished') {
     const passed = game.demo.status === 'passed';
-    el('demo-verdict').textContent = passed ? '模擬通過 · 答案與排名已核對' : '正在核對答案與排名…';
+    const completeLabel = browserDemo ? '示範完成 · 已產生 2,000 份模擬答案' : '模擬通過 · 答案與排名已核對';
+    el('demo-verdict').textContent = passed ? completeLabel : '正在核對答案與排名…';
     el('run-demo').disabled = !passed;
   }
   if (view.startsWith('question-')) {
